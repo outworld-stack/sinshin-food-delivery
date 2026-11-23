@@ -14,11 +14,14 @@ import {
 interface NeshanDirectionsButtonProps {
 	lat: number
 	lng: number
+	/** A live position already available to the caller; otherwise request browser GPS. */
+	origin?: NeshanOrigin | null
 }
 
 export const NeshanDirectionsButton = memo(function NeshanDirectionsButton({
 	lat,
 	lng,
+	origin: liveOrigin,
 }: NeshanDirectionsButtonProps) {
 	const { t } = useI18n()
 	const titleId = useId()
@@ -36,6 +39,9 @@ export const NeshanDirectionsButton = memo(function NeshanDirectionsButton({
 	const openRef = useRef(false)
 	const launchedRef = useRef(false)
 	const valid = isNeshanCoord(lat, lng)
+	const livePoint = liveOrigin && isNeshanCoord(liveOrigin.lat, liveOrigin.lng) ? liveOrigin : null
+	const hasLiveOrigin = livePoint !== null
+	const routeOrigin = livePoint ?? origin
 
 	const cancelPending = () => {
 		pendingRef.current = null
@@ -75,17 +81,7 @@ export const NeshanDirectionsButton = memo(function NeshanDirectionsButton({
 		}
 	}, [open])
 
-	const prepare = () => {
-		if (openRef.current || !valid) return
-		openRef.current = true
-		launchedRef.current = false
-		const preference = readNeshanPreference()
-		setSaved(preference)
-		setTarget(preference ?? 'web')
-		setAppAttempted(false)
-		setOrigin(null)
-		setLocating(true)
-		setOpen(true)
+	const locateOrigin = () => {
 		const pending = Symbol('neshan-directions')
 		pendingRef.current = pending
 		const finish = (position: NeshanOrigin | null) => {
@@ -117,7 +113,32 @@ export const NeshanDirectionsButton = memo(function NeshanDirectionsButton({
 		}
 	}
 
-	const webUrl = valid ? neshanWebDirectionsUrl(lat, lng, origin) : undefined
+	// Live updates change the prepared route without restarting the chooser or
+	// requesting GPS again. Losing tracking falls back to a fresh browser fix.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: Only a change in live-origin availability starts or cancels browser GPS.
+	useEffect(() => {
+		if (!openRef.current) return
+		cancelPending()
+		setOrigin(null)
+		setLocating(!hasLiveOrigin)
+		if (!hasLiveOrigin) locateOrigin()
+	}, [hasLiveOrigin])
+
+	const prepare = () => {
+		if (openRef.current || !valid) return
+		openRef.current = true
+		launchedRef.current = false
+		const preference = readNeshanPreference()
+		setSaved(preference)
+		setTarget(preference ?? 'web')
+		setAppAttempted(false)
+		setOrigin(null)
+		setLocating(!hasLiveOrigin)
+		setOpen(true)
+		if (!hasLiveOrigin) locateOrigin()
+	}
+
+	const webUrl = valid ? neshanWebDirectionsUrl(lat, lng, routeOrigin) : undefined
 	const launch = (remember: boolean) => {
 		if (
 			!openRef.current ||
@@ -141,7 +162,7 @@ export const NeshanDirectionsButton = memo(function NeshanDirectionsButton({
 		const href = neshanAppDirectionsUrl(
 			lat,
 			lng,
-			origin,
+			routeOrigin,
 			neshanPlatform(navigator),
 		)
 		try {
@@ -244,7 +265,7 @@ export const NeshanDirectionsButton = memo(function NeshanDirectionsButton({
 								>
 									{locating
 										? t['article.routeLocating']
-										: !origin
+										: !routeOrigin
 											? t['article.routeGpsUnavailable']
 											: null}
 								</output>

@@ -38,10 +38,14 @@ globalThis.clearTimeout = ((id: number) => { timers.delete(id) }) as unknown as 
 
 const opened: string[] = []
 const storage = new Map<string, string>()
-let inClick = false, blockStorage = false
+let inClick = false, blockStorage = false, blockAppLaunch = false
 Object.defineProperty(globalThis, 'document', { configurable: true, value: { body: { style: { overflow: 'auto' } } } })
 Object.defineProperty(globalThis, 'window', { configurable: true, value: {
-	location: { assign: (url: string) => { assert(inClick, 'all navigation requires a fresh chooser click, never a GPS callback'); opened.push(url) } },
+	location: { assign: (url: string) => {
+		assert(inClick, 'all navigation requires a fresh chooser click, never a GPS callback')
+		if (blockAppLaunch && url.startsWith('intent://')) throw new DOMException('App launch blocked', 'SecurityError')
+		opened.push(url)
+	} },
 	localStorage: {
 		getItem(key: string) { if (blockStorage) throw new Error('blocked'); return storage.get(key) ?? null },
 		setItem(key: string, value: string) { if (blockStorage) throw new Error('blocked'); storage.set(key, value) },
@@ -224,6 +228,49 @@ try {
 		click(bad); await flush(bad); assert.equal(requests.length, count); assert.equal(opened.length, 0); unmount(bad)
 	}
 
+	let courierOrigin: { lat: number; lng: number } | null = { lat: 36, lng: 50 }
+	const live = createHost(() => ({ lat: 37, lng: 49, origin: courierOrigin }))
+	const beforeLiveGps = requests.length
+	click(live); await flush(live)
+	assert.equal(requests.length, beforeLiveGps, 'live courier GPS avoids another browser location request')
+	assert.equal(timers.size, 0)
+	assert.equal(button(live, 'article.routeOnce').props.disabled, false)
+	courierOrigin = { lat: 36.1, lng: 50.1 }; live.render(); await flush(live)
+	click(live, 'article.routeOnce'); await flush(live)
+	assert.equal(opened.pop(), webRoute.replace('origin/35.700000,51.400000', 'origin/36.100000,50.100000'), 'navigation uses the latest live position while the chooser remains open')
+	click(live); await flush(live); await choose(live, 'app')
+	click(live, 'article.routeOnce'); await flush(live)
+	assert(opened[0].startsWith('intent://nshn.ir?origin=36.100000,50.100000&destination=37.000000,49.000000&vehicle=d#Intent;'))
+	assert.equal(nodes(live.tree).find(node => node.type === 'a')!.props.href, webRoute.replace('origin/35.700000,51.400000', 'origin/36.100000,50.100000'), 'live GPS is preserved in the explicit app-launch fallback')
+	opened.length = 0
+	click(live, 'common.cancel'); await flush(live)
+	click(live); await flush(live)
+	courierOrigin = null; live.render(); await flush(live)
+	assert.equal(requests.length, beforeLiveGps + 1, 'losing live tracking requests a fresh browser GPS origin')
+	assert.equal(button(live, 'article.routeOnce').props.disabled, true)
+	const supersededGps = requests.at(-1)!
+	courierOrigin = { lat: 36.2, lng: 50.2 }; live.render(); await flush(live)
+	assert.equal(timers.size, 0, 'a new live fix cancels the browser GPS watchdog')
+	gpsSuccess(supersededGps); await flush(live)
+	click(live, 'article.routeOnce'); await flush(live)
+	assert.equal(opened.pop(), webRoute.replace('origin/35.700000,51.400000', 'origin/36.200000,50.200000'), 'late browser GPS cannot replace a new live origin')
+	unmount(live)
+
+	const invalidLive = createHost(() => ({ lat: 37, lng: 49, origin: { lat: NaN, lng: 50 } }))
+	click(invalidLive); await flush(invalidLive)
+	assert.equal(requests.length, beforeLiveGps + 2, 'invalid live coordinates use the normal browser GPS path')
+	gpsSuccess(); await flush(invalidLive); click(invalidLive, 'article.routeOnce'); await flush(invalidLive)
+	assert.equal(opened.pop(), webRoute)
+	unmount(invalidLive)
+
+	const launchBlocked = createHost(() => ({ lat: 37, lng: 49, origin: { lat: 35.7, lng: 51.4 } }))
+	click(launchBlocked); await flush(launchBlocked); await choose(launchBlocked, 'app')
+	blockAppLaunch = true
+	click(launchBlocked, 'article.routeOnce'); await flush(launchBlocked)
+	assert.equal(opened.pop(), webRoute, 'a blocked native app handoff synchronously falls back to the same website route')
+	blockAppLaunch = false
+	unmount(launchBlocked)
+
 	device.userAgent = 'Mozilla iPhone'; device.platform = 'iPhone'
 	const ios = createHost(); click(ios); await flush(ios); gpsSuccess(); await flush(ios); await choose(ios, 'app')
 	click(ios, 'article.routeOnce'); await flush(ios)
@@ -235,7 +282,7 @@ try {
 	assert.equal(neshanPlatform({ userAgent: 'Macintosh Safari', platform: 'MacIntel', maxTouchPoints: 5 }), 'ios')
 	assert.equal(neshanPlatform({ userAgent: 'Windows Chrome', platform: 'Win32', maxTouchPoints: 0 }), 'other')
 	assert.equal(openedDialogs, closedDialogs, 'every native dialog is closed during cleanup')
-	console.log('Neshan chooser passed: web/app routes, native intent fallback, iOS links, Always/once/reset, storage failures, user activation, GPS failures/deadlines/retries, cancellation, destination changes and cleanup.')
+	console.log('Neshan chooser passed: web/app routes, live courier GPS and browser fallback, native intent fallback, iOS links, Always/once/reset, storage failures, user activation, GPS failures/deadlines/retries, cancellation, destination changes and cleanup.')
 } finally {
 	globalThis.setTimeout = realSetTimeout
 	globalThis.clearTimeout = realClearTimeout

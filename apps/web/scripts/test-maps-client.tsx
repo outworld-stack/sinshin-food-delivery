@@ -109,6 +109,8 @@ const { MapPicker } = await import('../src/components/shared/MapPicker')
 const { ScanRouteMap } = await import('../src/components/courier/ScanRouteMap')
 const { CourierTrackingMap } = await import('../src/components/dashboard/order-detail/CourierTrackingMap')
 const { ArticleLocationMap } = await import('../src/components/site/articles/ArticleLocationMap')
+const { ArticleRouteButton } = await import('../src/components/site/articles/ArticleRouteButton')
+const { faNum } = await import('../src/utils/format')
 
 let finishSdk!: (sdk: any) => void
 sdkLoader = () => new Promise((resolve) => { finishSdk = resolve })
@@ -387,9 +389,13 @@ mock.module('@tanstack/react-router', () => ({
         createFileRoute: () => (options: any) => ({ ...options, useParams: () => ({ orderId: 'order-scan' }) }),
         Link: () => null,
 }))
+let scanRouteData = {
+        origin: { lat: 37, lng: 49 }, destination: { lat: 38, lng: 50 } as { lat: number; lng: number } | null,
+        polyline: null, address: 'Entrance B, floor 2', distanceMeters: 3210,
+}
 mock.module('#/server/courier', () => ({ courierScan: async () => ({
         success: true, trackingEnabled: true,
-        route: { origin: { lat: 37, lng: 49 }, destination: { lat: 38, lng: 50 }, polyline: null },
+        route: scanRouteData,
 }) }))
 mock.module('#/utils/courierSession', () => ({ getCourierToken: () => 'courier-session' }))
 mock.module('#/utils/courierTracking', () => ({ startCourierTracking: (callbacks: typeof scanTracking) => {
@@ -399,18 +405,32 @@ mock.module('#/utils/courierTracking', () => ({ startCourierTracking: (callbacks
 const { Route: scanPageRoute } = await import('../src/routes/courier/scan/$orderId')
 const scanPage = createHost((scanPageRoute as any).component, () => ({}))
 const scanPageButton = () => nodes(scanPage.tree).find((node) => node.type === 'button')!
-const scanPageMap = () => nodes(scanPage.tree).find((node) => node.type === ScanRouteMap)!
+const scanPageMap = () => nodes(scanPage.tree).find((node) => node.type === ArticleLocationMap)!
+const scanPageDirections = () => nodes(scanPage.tree).find((node) => node.type === ArticleRouteButton)!
 await scanPageButton().props.onClick(); await flush(scanPage)
-assert.equal(scanPageMap().props.courierPosition, null, 'a new delivery uses the restaurant until live GPS arrives')
+assert(!nodes(scanPage.tree).some((node) => node.type === ScanRouteMap), 'scan uses the exact article map and directions pattern')
+assert.deepEqual(scanPageMap().props, { lat: 38, lng: 50, label: 'Entrance B, floor 2' })
+assert.equal(scanPageDirections().props.origin, null, 'a new delivery uses browser GPS until live tracking supplies an origin')
+assert(JSON.stringify(scanPage.tree).includes('Entrance B, floor 2'), 'the customer address remains visible outside the map')
+assert(JSON.stringify(scanPage.tree).includes(faNum(3.21)), 'the server route distance remains visible in kilometers')
 scanTracking!.onPosition({ lat: 37.5, lng: 49.5 }); await flush(scanPage)
-assert.deepEqual(scanPageMap().props.courierPosition, { lat: 37.5, lng: 49.5 })
+assert.deepEqual(scanPageDirections().props.origin, { lat: 37.5, lng: 49.5 })
+assert.deepEqual([scanPageMap().props.lat, scanPageMap().props.lng], [38, 50], 'live GPS does not move the destination map')
 scanPageButton().props.onClick(); await flush(scanPage)
 assert.equal(scanWatchStops, 1)
-assert.equal(scanPageMap().props.courierPosition, null, 'manually stopping tracking discards its live navigation origin')
+assert.equal(scanPageDirections().props.origin, null, 'manually stopping tracking discards its live navigation origin')
 await scanPageButton().props.onClick(); await flush(scanPage)
-assert.equal(scanPageMap().props.courierPosition, null, 'restarting tracking waits for a fresh coordinate')
+assert.equal(scanPageDirections().props.origin, null, 'restarting tracking waits for a fresh coordinate')
 scanTracking!.onPosition({ lat: 37.6, lng: 49.6 }); await flush(scanPage)
 scanTracking!.onStopped(); await flush(scanPage)
-assert.equal(scanPageMap().props.courierPosition, null, 'permission/session/server stops also discard stale coordinates')
+assert.equal(scanPageDirections().props.origin, null, 'permission/session/server stops also discard stale coordinates')
+for (const missing of [null, { lat: NaN, lng: 50 }]) {
+        scanRouteData = { ...scanRouteData, destination: missing }
+        await scanPageButton().props.onClick(); await flush(scanPage)
+        assert(!scanPageMap() && !scanPageDirections(), 'missing or invalid destinations do not create maps or route links')
+        assert(JSON.stringify(scanPage.tree).includes('موقعیت مشتری برای این سفارش ثبت نشده است.'))
+        assert(JSON.stringify(scanPage.tree).includes('Entrance B, floor 2'), 'the text address survives a missing map coordinate')
+        scanTracking!.onStopped(); await flush(scanPage)
+}
 unmount(scanPage)
 console.log('Map client regressions passed: async initialization, reverse races, wrapped clicks, failure fallback, scan lifecycle and GPS-origin updates, style readiness, late GPS, route throttling, destination changes, lazy article maps, cleanup and address draft/save safety.')

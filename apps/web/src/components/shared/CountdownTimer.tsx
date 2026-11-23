@@ -102,17 +102,24 @@ export const CountdownTimer = memo(function CountdownTimer({
         const cell =
                 variant === 'box'
                         ? 'flex flex-col items-center min-w-11 px-1.5 py-1 rounded-lg bg-white/10'
-                        : 'flex flex-col items-center min-w-9 px-1 py-0.5 rounded-md bg-white/15'
+                        : 'flex flex-col items-center min-w-9 px-1 py-0.5 rounded-md bg-white/15 @max-[300px]/product-card:min-w-0 @max-[300px]/product-card:flex-1 @max-[300px]/product-card:px-0.5'
 
         const num =
                 variant === 'box'
                         ? 'font-DanaDemiBold text-base leading-none text-white'
-                        : 'font-DanaDemiBold text-[13px] leading-none text-white'
+                        : 'font-DanaDemiBold text-[13px] leading-none text-white @max-[300px]/product-card:text-[11px] @max-[300px]/product-card:max-w-full @max-[300px]/product-card:[overflow-wrap:anywhere]'
 
         const unit =
                 variant === 'box'
                         ? 'text-[9px] text-white/70 mt-0.5 font-DanaMedium'
-                        : 'text-[8px] text-white/70 mt-0.5 font-DanaMedium'
+                        : 'text-[8px] text-white/70 mt-0.5 font-DanaMedium @max-[300px]/product-card:text-[7px]'
+
+        // Named container rules only apply inside ProductCard; the detail timers
+        // retain their layout. Compact cells share the available image width.
+        const frame = `inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-xl px-2 py-1 bg-linear-to-l from-[#f6339a] to-dark-primary shadow-md select-none ${variant === 'box' ? 'gap-2 px-3 py-2' : '@max-[300px]/product-card:w-full @max-[300px]/product-card:gap-0.5 @max-[300px]/product-card:px-1'}`
+        const icon = `text-white shrink-0 ${variant === 'card' ? '@max-[300px]/product-card:hidden' : ''}`
+        const label = `text-white/90 font-DanaDemiBold shrink-0 ${variant === 'box' ? 'text-[11px]' : 'text-[10px] @max-[300px]/product-card:hidden'}`
+        const cells = `flex min-w-0 items-center gap-1 ${variant === 'card' ? '@max-[300px]/product-card:flex-1 @max-[300px]/product-card:gap-0.5' : ''}`
 
         // stage-47 — قبل از مونت: پلی‌سهولدر هم‌شکل (بدون متن تیک‌دار) →
         // هیچ اختلاف هیدریشن ساعت سرور/کلاینت پیش نمی‌آید
@@ -122,15 +129,15 @@ export const CountdownTimer = memo(function CountdownTimer({
                                 dir="rtl"
                                 role="timer"
                                 aria-label={t['common.offerEndsIn']}
-                                className={`inline-flex items-center gap-1.5 rounded-xl px-2 py-1 bg-linear-to-l from-[#f6339a] to-dark-primary shadow-md select-none ${variant === 'box' ? 'gap-2 px-3 py-2' : ''}`}
+                                className={frame}
                         >
-                                <Timer size={variant === 'box' ? 16 : 13} className="text-white shrink-0" />
+                                <Timer size={variant === 'box' ? 16 : 13} className={icon} />
                                 <span
-                                        className={`text-white/90 font-DanaDemiBold shrink-0 ${variant === 'box' ? 'text-[11px]' : 'text-[10px]'}`}
+                                        className={label}
                                 >
                                         {t['common.offerEndsIn']}
                                 </span>
-                                <span className="flex items-center gap-1" dir="ltr">
+                                <span className={cells} dir="ltr">
                                         <span className={cell}>
                                                 <span className={num}>&nbsp;</span>
                                                 <span className={unit}>{t['common.timeSec']}</span>
@@ -145,15 +152,15 @@ export const CountdownTimer = memo(function CountdownTimer({
                         dir="rtl"
                         role="timer"
                         aria-label={t['common.offerEndsIn']}
-                        className={`inline-flex items-center gap-1.5 rounded-xl px-2 py-1 bg-linear-to-l from-[#f6339a] to-dark-primary shadow-md select-none ${variant === 'box' ? 'gap-2 px-3 py-2' : ''}`}
+                        className={frame}
                 >
-                        <Timer size={variant === 'box' ? 16 : 13} className="text-white shrink-0" />
+                        <Timer size={variant === 'box' ? 16 : 13} className={icon} />
                         <span
-                                className={`text-white/90 font-DanaDemiBold shrink-0 ${variant === 'box' ? 'text-[11px]' : 'text-[10px]'}`}
+                                className={label}
                         >
                                 {t['common.offerEndsIn']}
                         </span>
-                        <span className="flex items-center gap-1" dir="ltr">
+                        <span className={cells} dir="ltr">
                                 {showDays && (
                                         <span className={cell}>
                                                 <span className={num}>{fmt.num(p.days)}</span>

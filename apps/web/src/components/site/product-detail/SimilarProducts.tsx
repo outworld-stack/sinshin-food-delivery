@@ -57,7 +57,7 @@ export const SimilarProducts = memo(function SimilarProducts({
 				{products.map((p) => (
 					<div
 						key={p.id}
-						className="shrink-0 w-[46%] sm:w-[32%] lg:w-[calc(25%-0.75rem)] snap-start"
+						className="flex min-w-0 shrink-0 w-[46%] sm:w-[32%] lg:w-[calc(25%-0.75rem)] snap-start"
 					>
 						<ProductCard product={p} />
 					</div>

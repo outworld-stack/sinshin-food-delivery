@@ -52,7 +52,7 @@ function windowActiveNow(
 	}
 	if (endsAt) {
 		const t = new Date(endsAt).getTime()
-		if (Number.isFinite(t) && now > t) return false
+		if (Number.isFinite(t) && now >= t) return false
 	}
 	return true
 }
@@ -64,9 +64,8 @@ function sizeEffective(
 	const pct = size.discountPercentage ?? 0
 	const active =
 		pct > 0 &&
-		(size.discountActive !== undefined
-			? size.discountActive
-			: windowActiveNow(size.discountStartsAt, size.discountEndsAt))
+		size.discountActive !== false &&
+		windowActiveNow(size.discountStartsAt, size.discountEndsAt)
 	return {
 		active,
 		pct,
@@ -107,9 +106,8 @@ export const ProductCard = memo(function ProductCard({
 	const productPct = product.discountPercentage
 	const productActive =
 		productPct > 0 &&
-		(product.discountActive !== undefined
-			? product.discountActive
-			: windowActiveNow(product.discountStartsAt, product.discountEndsAt))
+		product.discountActive !== false &&
+		windowActiveNow(product.discountStartsAt, product.discountEndsAt)
 
 	const showDiscount = sizeEff ? sizeEff.active : productActive
 	const activePct = sizeEff ? (sizeEff.active ? sizeEff.pct : 0) : productPct
@@ -119,7 +117,9 @@ export const ProductCard = memo(function ProductCard({
 			? (product.discountEndsAt ?? null)
 			: null
 
-	const displayPrice = sizeEff ? sizeEff.price : product.finalPrice
+	const displayPrice = sizeEff
+		? sizeEff.price
+		: productActive ? product.finalPrice : product.originalPrice
 	// stage-47 — قیمت خامِ سطح فعال (سایز یا محصول) برای خط‌خوردگی
 	const crossedPrice = selectedSize ? selectedSize.price : product.originalPrice
 
@@ -175,16 +175,16 @@ export const ProductCard = memo(function ProductCard({
 	const showDiscountBadge = showDiscount && activePct > 0
 	const cornerBadges = showDiscountBadge ? (
 		<div
-			className={`absolute left-3 flex flex-col items-start gap-1.5 ${aurora ? 'top-6' : 'top-3'}`}
+			className="absolute top-2 right-2 sm:top-3 sm:right-3"
 		>
-			<span className="bg-white/90 dark:bg-[#1a0a0e]/90 backdrop-blur-sm text-primary dark:text-dark-primary text-xs font-DanaDemiBold px-3 py-1 rounded-full shadow-md animate-badge-in">
-				{tpl(t['common.discountBadge'], { n: fmt.num(activePct) })}
+			<span data-discount-badge dir="ltr" className="inline-block bg-white/90 dark:bg-[#1a0a0e]/90 backdrop-blur-sm text-primary dark:text-dark-primary text-[11px] sm:text-xs font-DanaDemiBold px-2 py-0.5 sm:py-1 rounded-full shadow-md animate-badge-in whitespace-nowrap">
+				{fmt.num(activePct)}%
 			</span>
 		</div>
 	) : null
 
 	const countdown = showDiscount ? (
-		<div className="absolute bottom-3 right-3 left-3 flex justify-center">
+		<div data-discount-countdown className="absolute bottom-2 right-2 left-2 sm:bottom-3 sm:right-3 sm:left-3 flex min-w-0 justify-center">
 			<CountdownTimer
 				endsAt={activeEndsAt}
 				onEnd={onCountdownEnd}
@@ -244,14 +244,14 @@ export const ProductCard = memo(function ProductCard({
 				<span
 					key={label}
 					title={`${full} — ${ok ? t['common.modeAvailable'] : t['common.modeUnavailable']}`}
-					className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-DanaDemiBold ${
+					className={`inline-flex min-w-0 max-w-full items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-DanaDemiBold ${
 						ok
 							? 'bg-green-100 text-green-600 dark:bg-green-500/10 dark:text-green-400'
 							: 'bg-red-100 text-red-500 dark:bg-red-500/10 dark:text-red-400'
 					}`}
 				>
-					<Icon size={11} />
-					{label}
+					<Icon size={11} className="shrink-0" />
+					<span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
 				</span>
 			))}
 		</div>
@@ -260,7 +260,7 @@ export const ProductCard = memo(function ProductCard({
 	return (
 		// A fixed 6px overhang fits inside the grid gaps, regardless of label width.
 		// Keep the badge outside the clipped image, within this card's stacking context.
-		<div className="group relative isolate flex min-w-0 flex-col transition-all duration-300 hover:-translate-y-1">
+		<div data-product-card className="max-sm:@container/product-card group relative isolate flex h-full w-full min-w-0 flex-col transition-all duration-300 hover:-translate-y-1">
 			{aurora && (
 				<span className="absolute -top-1.5 -left-1.5 z-10 inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs whitespace-nowrap font-DanaDemiBold text-white bg-linear-to-l from-[#E54CFF] to-[#00C2FF] shadow-md animate-badge-in pointer-events-none">
 					<Star size={11} />
@@ -268,7 +268,7 @@ export const ProductCard = memo(function ProductCard({
 				</span>
 			)}
 			<div
-				className={`flex flex-1 flex-col bg-white dark:bg-[#2a1015] rounded-2xl overflow-hidden border border-gray-300 dark:border-[#3a151c] shadow-sm hover:shadow-xl transition-all duration-300${aurora ? ' aurora-card' : ''}`}
+				className={`flex min-w-0 flex-1 flex-col bg-white dark:bg-[#2a1015] rounded-2xl overflow-hidden border border-gray-300 dark:border-[#3a151c] shadow-sm hover:shadow-xl transition-all duration-300${aurora ? ' aurora-card' : ''}`}
 			>
 				{/* سئو-۸: <img> واقعی به‌جای تصویر پس‌زمینه — alt + lazy + دیده‌شدن در Google Images
       round-12 — interactive=false (پیش‌نمایش فرم محصول): بدون Link — لینک با
@@ -279,6 +279,7 @@ export const ProductCard = memo(function ProductCard({
 						to="/products/$productId"
 						// stage-56 — سئو: slug اگر باشد وگرنه UUID (همان ترجیح canonical/sitemap)
 						params={{ productId: product.slug || product.id }}
+						data-product-image
 						className="relative block w-full shrink-0 aspect-4/3 bg-gray-100 dark:bg-[#1a0a0e]"
 					>
 						{product.profileImage ? (
@@ -287,7 +288,7 @@ export const ProductCard = memo(function ProductCard({
 								alt={product.name}
 								loading="lazy"
 								decoding="async"
-								className={`h-full w-full object-cover ${unavailable ? 'blur-[2px] saturate-75' : ''}`}
+								className={`absolute inset-0 h-full w-full object-cover ${unavailable ? 'blur-[2px] saturate-75' : ''}`}
 							/>
 						) : (
 							<div className="absolute inset-0 bg-linear-to-br from-[#f6339a20] to-[#2fd4d120]"></div>
@@ -297,13 +298,13 @@ export const ProductCard = memo(function ProductCard({
 						{unavailableOverlay}
 					</Link>
 				) : (
-					<div className="relative block w-full shrink-0 aspect-4/3 bg-gray-100 dark:bg-[#1a0a0e]">
+					<div data-product-image className="relative block w-full shrink-0 aspect-4/3 bg-gray-100 dark:bg-[#1a0a0e]">
 						{product.profileImage ? (
 							<img
 								src={product.profileImage}
 								alt={product.name}
 								decoding="async"
-								className={`h-full w-full object-cover ${unavailable ? 'blur-[2px] saturate-75' : ''}`}
+								className={`absolute inset-0 h-full w-full object-cover ${unavailable ? 'blur-[2px] saturate-75' : ''}`}
 							/>
 						) : (
 							<div className="absolute inset-0 bg-linear-to-br from-[#f6339a20] to-[#2fd4d120]"></div>
@@ -315,28 +316,28 @@ export const ProductCard = memo(function ProductCard({
 				)}
 
 				{/* round-14 — موبایل: پدینگ جمع‌تر، قیمت/«تومان» و آیکون سبد کوچک‌تر تا کارت در عرض کم نشکند */}
-				<div className="p-3 sm:p-4 flex flex-col flex-1">
+					<div data-product-body className="p-2.5 sm:p-4 flex min-w-0 flex-col flex-1">
 					{interactive ? (
 						<Link
 							to="/products/$productId"
 							params={{ productId: product.slug || product.id }}
 						>
 							<h3
-								className={`font-DanaDemiBold text-lg ${aurora ? 'text-gray-900 dark:text-white' : 'text-gray-800 dark:text-white'} mb-1 hover:text-primary dark:hover:text-dark-primary transition-colors`}
+								className={`font-DanaDemiBold text-base leading-6 h-12 sm:text-lg sm:leading-7 sm:h-14 line-clamp-2 [overflow-wrap:anywhere] ${aurora ? 'text-gray-900 dark:text-white' : 'text-gray-800 dark:text-white'} mb-1 hover:text-primary dark:hover:text-dark-primary transition-colors`}
 							>
 								{product.name}
 							</h3>
 						</Link>
 					) : (
 						<h3
-							className={`font-DanaDemiBold text-lg ${aurora ? 'text-gray-900 dark:text-white' : 'text-gray-800 dark:text-white'} mb-1`}
+							className={`font-DanaDemiBold text-base leading-6 h-12 sm:text-lg sm:leading-7 sm:h-14 line-clamp-2 [overflow-wrap:anywhere] ${aurora ? 'text-gray-900 dark:text-white' : 'text-gray-800 dark:text-white'} mb-1`}
 						>
 							{product.name}
 						</h3>
 					)}
 
 					<p
-						className={`text-sm ${aurora ? 'text-gray-600 dark:text-white/75' : 'text-gray-500 dark:text-gray-400'} line-clamp-2 font-DanaRegular mb-2 h-10 overflow-hidden`}
+						className={`text-sm leading-5 ${aurora ? 'text-gray-600 dark:text-white/75' : 'text-gray-500 dark:text-gray-400'} line-clamp-2 [overflow-wrap:anywhere] font-DanaRegular mb-2 h-10 overflow-hidden`}
 					>
 						{product.description ?? ''}
 					</p>
@@ -347,7 +348,7 @@ export const ProductCard = memo(function ProductCard({
 					<div className="mb-2">{modeBadges}</div>
 
 					{hasSizes && (
-						<div className="flex flex-wrap gap-1.5 mb-2">
+						<div className="flex min-w-0 flex-wrap gap-1.5 mb-2">
 							{product.sizes.map((size) => {
 								const eff = sizeEffective(size)
 								return (
@@ -355,7 +356,7 @@ export const ProductCard = memo(function ProductCard({
 										key={size.id}
 										type="button"
 										onClick={() => setSelectedSizeId(size.id)}
-										className={`px-2.5 py-1 rounded-lg text-[11px] font-DanaMedium transition cursor-pointer ${
+										className={`max-w-full [overflow-wrap:anywhere] px-2.5 py-1 rounded-lg text-[11px] font-DanaMedium transition cursor-pointer ${
 											size.id === effectiveSizeId
 												? 'bg-primary dark:bg-dark-primary text-white shadow-sm'
 												: 'bg-gray-100 dark:bg-[#1a0a0e] text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-[#3a151c]'
@@ -373,21 +374,21 @@ export const ProductCard = memo(function ProductCard({
 						</div>
 					)}
 
-					<div className="mt-auto flex items-center justify-between gap-2 pt-3 border-t border-gray-100 dark:border-white/5">
-						<div className="flex flex-col">
+					<div data-product-footer className="mt-auto flex min-w-0 items-center justify-between gap-1.5 sm:gap-2 pt-3 border-t border-gray-100 dark:border-white/5">
+						<div data-product-price className="flex min-w-0 flex-1 flex-col">
 							{showDiscount && crossedPrice > displayPrice && (
 								<span
-									className={`text-[11px] sm:text-xs ${aurora ? 'text-gray-500 dark:text-white/60' : 'text-gray-400'} line-through font-DanaRegular`}
+									className={`text-[11px] sm:text-xs [overflow-wrap:anywhere] ${aurora ? 'text-gray-500 dark:text-white/60' : 'text-gray-400'} line-through font-DanaRegular`}
 								>
 									{fmt.price(crossedPrice)}
 								</span>
 							)}
-							<div className="flex items-center gap-1">
-								<span className="font-DanaDemiBold text-[15px] sm:text-lg text-gray-900 dark:text-white">
+							<div className="flex min-w-0 flex-col items-start sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-1">
+								<span className="min-w-0 max-w-full [overflow-wrap:anywhere] font-DanaDemiBold text-sm @max-[160px]/product-card:text-xs sm:text-lg text-gray-900 dark:text-white">
 									{fmt.price(displayPrice)}
 								</span>
 								<span
-									className={`text-[10px] sm:text-xs ${aurora ? 'text-gray-600 dark:text-white/70' : 'text-gray-500 dark:text-gray-400'} font-DanaMedium mr-0.5 sm:mr-1`}
+									className={`text-[10px] sm:text-xs ${aurora ? 'text-gray-600 dark:text-white/70' : 'text-gray-500 dark:text-gray-400'} font-DanaMedium sm:mr-1`}
 								>
 									{t['common.toman']}
 								</span>

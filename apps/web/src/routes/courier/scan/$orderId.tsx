@@ -5,8 +5,9 @@ import { createFileRoute, Link } from '@tanstack/react-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Bicycle, Check, Pin, Play, X } from 'reicon-react'
 import { z } from 'zod'
-// stage-84 — نقشه مسیر رستوران → مقصد بعد از اسکن موفق
-import { ScanRouteMap } from '#/components/courier/ScanRouteMap'
+import { ArticleLocationMap } from '#/components/site/articles/ArticleLocationMap'
+import { ArticleRouteButton } from '#/components/site/articles/ArticleRouteButton'
+import { useMapPoint } from '#/hooks/shared/useMapPoint'
 import {
         type CourierScanRoute,
         courierScan,
@@ -36,6 +37,7 @@ function CourierScanPage() {
         const [sentCount, setSentCount] = useState(0)
         // stage-84 — مسیر رستوران → مقصد (پاسخ اسکن موفق)
         const [route, setRoute] = useState<CourierScanRoute | null>(null)
+        const destination = useMapPoint(route?.destination)
 
         const stopTrackingRef = useRef<(() => void) | null>(null)
         const runIdRef = useRef(0)
@@ -195,13 +197,34 @@ function CourierScanPage() {
                                                                                         </span>
                                                                                 )}
                                                                         </div>
-                                                                        <ScanRouteMap
-                                                                                origin={route.origin}
-                                                                                destination={route.destination}
-                                                                                polyline={route.polyline}
-                                                                                address={route.address}
-                                                                                courierPosition={position}
-                                                                        />
+                                                                        {route.address && (
+                                                                                <p className="text-sm text-gray-600 dark:text-gray-300 leading-relaxed break-words">
+                                                                                        {route.address}
+                                                                                </p>
+                                                                        )}
+                                                                        {destination ? (
+                                                                                <>
+                                                                                        <p className="text-xs text-gray-500 dark:text-gray-400 font-DanaMedium" dir="ltr">
+                                                                                                مقصد: {destination.lat.toFixed(5)}, {destination.lng.toFixed(5)}
+                                                                                        </p>
+                                                                                        <ArticleLocationMap
+                                                                                                lat={destination.lat}
+                                                                                                lng={destination.lng}
+                                                                                                label={route.address || 'مقصد مشتری'}
+                                                                                        />
+                                                                                        <div className="inline-flex flex-wrap items-center gap-2">
+                                                                                                <ArticleRouteButton
+                                                                                                        lat={destination.lat}
+                                                                                                        lng={destination.lng}
+                                                                                                        origin={position}
+                                                                                                />
+                                                                                        </div>
+                                                                                </>
+                                                                        ) : (
+                                                                                <p className="text-xs text-gray-500 dark:text-gray-400 font-DanaMedium leading-relaxed">
+                                                                                        موقعیت مشتری برای این سفارش ثبت نشده است.
+                                                                                </p>
+                                                                        )}
                                                                 </div>
                                                         )}
 
