@@ -80,7 +80,7 @@ export const ProductMobileBar = memo(function ProductMobileBar({
 							<CountdownTimer
 								endsAt={discountEndsAt}
 								onEnd={onCountdownEnd}
-								variant="card"
+								variant="mobile"
 							/>
 						</div>
 					)}

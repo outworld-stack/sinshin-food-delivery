@@ -27,6 +27,7 @@ import { FeaturedPageBackground } from '#/components/site/product-detail/Feature
 import { ProductInfo } from '#/components/site/product-detail/ProductInfo'
 import { ProductIngredients } from '#/components/site/product-detail/ProductIngredients'
 import { ProductMobileBar } from '#/components/site/product-detail/ProductMobileBar'
+import { ProductOrderModes } from '#/components/site/product-detail/ProductOrderModes'
 import { ProductPriceBox } from '#/components/site/product-detail/ProductPriceBox'
 import { ProductReviews } from '#/components/site/product-detail/ProductReviews'
 import { ProductSizeSelector } from '#/components/site/product-detail/ProductSizeSelector'
@@ -192,9 +193,9 @@ function ProductDetailContent({ product }: { product: Product }) {
                                         {t['common.back']}
                                 </button>
 
-                                <div className="flex flex-col lg:flex-row gap-8 lg:gap-12">
-                                        <div className="w-full lg:w-1/2 flex flex-col">
-                                                <ProductInfo product={product} />
+                                <div className="grid grid-cols-1 lg:grid-cols-2 lg:grid-rows-[auto_auto_1fr] lg:gap-x-12">
+                                        <ProductInfo product={product} />
+                                        <div className="min-w-0 flex flex-col lg:col-start-1 lg:row-start-3">
                                                 {page.hasSizes && (
                                                         <ProductSizeSelector
                                                                 sizes={product.sizes}
@@ -217,9 +218,10 @@ function ProductDetailContent({ product }: { product: Product }) {
                                                 />
                                         </div>
 
-                                        <div className="w-full lg:w-1/2 lg:pt-14">
-                                                <Gallery images={galleryImages} leadImage={leadImage} />
+                                        <div className="min-w-0 lg:col-start-2 lg:row-start-1 lg:row-span-3 lg:pt-14">
+                                                <Gallery images={galleryImages} leadImage={leadImage} zoomable />
                                         </div>
+                                        <ProductOrderModes product={product} />
                                 </div>
 
                                 <ProductIngredients ingredients={product.ingredients || []} />

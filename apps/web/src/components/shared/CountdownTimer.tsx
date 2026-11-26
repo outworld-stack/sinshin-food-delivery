@@ -22,7 +22,7 @@ interface CountdownTimerProps {
         /** یک‌بار وقتی شمارنده به صفر رسید صدا زده می‌شود (بازسازی بج/قیمت) */
         onEnd?: () => void
         /** جای مصرف: کارت محصول (فشرده) یا باکس قیمت صفحه‌ی محصول */
-        variant?: 'card' | 'box'
+        variant?: 'card' | 'box' | 'mobile'
 }
 
 interface Parts {
@@ -102,7 +102,9 @@ export const CountdownTimer = memo(function CountdownTimer({
         const cell =
                 variant === 'box'
                         ? 'flex flex-col items-center min-w-11 px-1.5 py-1 rounded-lg bg-white/10'
-                        : 'flex flex-col items-center min-w-9 px-1 py-0.5 rounded-md bg-white/15 @max-[300px]/product-card:min-w-0 @max-[300px]/product-card:flex-1 @max-[300px]/product-card:px-0.5'
+                        : variant === 'mobile'
+                                ? 'flex min-w-0 flex-1 flex-col items-center px-1 py-0.5 rounded-md bg-white/15 [overflow-wrap:anywhere]'
+                                : 'flex flex-col items-center min-w-9 px-1 py-0.5 rounded-md bg-white/15 @max-[300px]/product-card:min-w-0 @max-[300px]/product-card:flex-1 @max-[300px]/product-card:px-0.5'
 
         const num =
                 variant === 'box'
@@ -120,6 +122,12 @@ export const CountdownTimer = memo(function CountdownTimer({
         const icon = `text-white shrink-0 ${variant === 'card' ? '@max-[300px]/product-card:hidden' : ''}`
         const label = `text-white/90 font-DanaDemiBold shrink-0 ${variant === 'box' ? 'text-[11px]' : 'text-[10px] @max-[300px]/product-card:hidden'}`
         const cells = `flex min-w-0 items-center gap-1 ${variant === 'card' ? '@max-[300px]/product-card:flex-1 @max-[300px]/product-card:gap-0.5' : ''}`
+        const caption = (
+                <>
+                        <Timer size={variant === 'box' ? 16 : 13} className={icon} />
+                        {variant !== 'mobile' && <span className={label}>{t['common.offerEndsIn']}</span>}
+                </>
+        )
 
         // stage-47 — قبل از مونت: پلی‌سهولدر هم‌شکل (بدون متن تیک‌دار) →
         // هیچ اختلاف هیدریشن ساعت سرور/کلاینت پیش نمی‌آید
@@ -131,12 +139,7 @@ export const CountdownTimer = memo(function CountdownTimer({
                                 aria-label={t['common.offerEndsIn']}
                                 className={frame}
                         >
-                                <Timer size={variant === 'box' ? 16 : 13} className={icon} />
-                                <span
-                                        className={label}
-                                >
-                                        {t['common.offerEndsIn']}
-                                </span>
+                                {caption}
                                 <span className={cells} dir="ltr">
                                         <span className={cell}>
                                                 <span className={num}>&nbsp;</span>
@@ -154,12 +157,7 @@ export const CountdownTimer = memo(function CountdownTimer({
                         aria-label={t['common.offerEndsIn']}
                         className={frame}
                 >
-                        <Timer size={variant === 'box' ? 16 : 13} className={icon} />
-                        <span
-                                className={label}
-                        >
-                                {t['common.offerEndsIn']}
-                        </span>
+                        {caption}
                         <span className={cells} dir="ltr">
                                 {showDays && (
                                         <span className={cell}>

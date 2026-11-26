@@ -201,7 +201,8 @@ export const ar: Dict = {
         'cart.clearedToast': 'تم تفريغ سلة الشراء',
         'cart.removedToast': 'أُزيل المنتج من السلة',
         // stage-100 — الصندوق الدائري للسلة (صفحة المنتجات · sm/md فقط)
-        'cart.orbLabel': 'سلة الشراء — {n} عنصرًا. انقر للانتقال إلى السلة',
+        'cart.goToCart': 'الذهاب إلى السلة',
+        'cart.orbLabel': 'الذهاب إلى السلة — {n} عنصرًا',
         'cart.clearTitle': 'تفريغ سلة الشراء',
         'cart.clearMessage':
                 'هل أنت متأكد من تفريغ سلة الشراء؟ ستُحذف جميع المنتجات من سلتك.',

@@ -568,7 +568,7 @@ html[dir='rtl'] .ab-js [data-anim='slide'].ab-inview { animation-name: ab-slide-
 }
 
 .cart-orb-fuse {
-  animation: cart-orb-spin var(--cart-orb-duration, 5s) linear both;
+  animation: cart-orb-spin var(--cart-orb-duration) linear both;
   filter: drop-shadow(0 0 3px #ff641080);
 }
 

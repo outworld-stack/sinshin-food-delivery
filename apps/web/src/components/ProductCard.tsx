@@ -17,9 +17,6 @@
 // مسیر مقصد: apps/web/src/components/ProductCard.tsx
 // وضعیت: جایگزینی کامل فایل موجود
 // تغییر:
-//   • بگ ۱ — سه بج حالت سفارش (پیک/بیرون‌بر/سرو در محل) همیشه در
-//     کارت دیده می‌شوند — چه کالا موجود باشد چه ناموجود، چه حالتی
-//     محدود باشد چه آزاد؛ سبز = مجاز، قرمز = غیرمجاز (مؤثر = دسته AND محصول)
 //   • بگ ۲ — پیش‌نمایش زنده‌ی فرم محصول ادمین (interactive=false):
 //     دکمه‌ی سبد فقط نمایشی — ایونت کلیک کاملاً برداشته شد
 //   • میراث stage-47/48 محفوظ: تخفیف/شمارنده/سایز/لایه‌ی ناموجودی
@@ -29,7 +26,7 @@
 
 import { Link } from '@tanstack/react-router'
 import { memo, useCallback, useReducer, useState } from 'react'
-import { Bag, Bicycle, Cart, Chair, Star } from 'reicon-react'
+import { Cart, Star } from 'reicon-react'
 import { CountdownTimer } from '#/components/shared/CountdownTimer'
 import { tpl, useI18nSafe } from '#/i18n'
 import { useCartStore } from '#/stores/cartStore'
@@ -123,7 +120,6 @@ export const ProductCard = memo(function ProductCard({
 	// stage-47 — قیمت خامِ سطح فعال (سایز یا محصول) برای خط‌خوردگی
 	const crossedPrice = selectedSize ? selectedSize.price : product.originalPrice
 
-	// ── stage-48 — موجودی + حالت‌های مؤثر سفارش ──
 	const unavailable = product.isAvailable === false
 	// ── stage-86 — خریدِ زنجیره‌ی دسته (دسته/والد) غیرفعال است: دکمه‌ی
 	// سبد قفل می‌شود ولی کارت و تصویر سالم می‌مانند (محصول موجود است) ──
@@ -132,9 +128,6 @@ export const ProductCard = memo(function ProductCard({
 	// stage-60 — کارت ویژه: پس‌زمینه‌ی Aurora + متن‌های روشن (خوانایی)
 	// stage-78 — در لایت، Aurora پاستلی است → متن‌ها تیره؛ در دارک همان سفید
 	const aurora = product.isFeatured === true
-	const courierOk = product.courierAllowed !== false
-	const takeawayOk = product.takeawayAllowed !== false
-	const dineInOk = product.dineInAllowed !== false
 
 	const handleAddToCart = useCallback(() => {
 		if (cartBlocked) return
@@ -215,47 +208,6 @@ export const ProductCard = memo(function ProductCard({
 			</span>
 		</div>
 	) : null
-
-	// stage-48 — سه بج حالت سفارش (کوتاه و مجمل) زیر عنوان
-	const modeBadges = (
-		<div className="flex flex-wrap items-center gap-1.5">
-			{(
-				[
-					{
-						ok: courierOk,
-						icon: Bicycle,
-						label: t['common.courierBadge'],
-						full: t['checkout.courier'],
-					},
-					{
-						ok: takeawayOk,
-						icon: Bag,
-						label: t['common.takeawayBadge'],
-						full: t['checkout.pickup'],
-					},
-					{
-						ok: dineInOk,
-						icon: Chair,
-						label: t['common.dineInBadge'],
-						full: t['checkout.dineIn'],
-					},
-				] as const
-			).map(({ ok, icon: Icon, label, full }) => (
-				<span
-					key={label}
-					title={`${full} — ${ok ? t['common.modeAvailable'] : t['common.modeUnavailable']}`}
-					className={`inline-flex min-w-0 max-w-full items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-DanaDemiBold ${
-						ok
-							? 'bg-green-100 text-green-600 dark:bg-green-500/10 dark:text-green-400'
-							: 'bg-red-100 text-red-500 dark:bg-red-500/10 dark:text-red-400'
-					}`}
-				>
-					<Icon size={11} className="shrink-0" />
-					<span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
-				</span>
-			))}
-		</div>
-	)
 
 	return (
 		// A fixed 6px overhang fits inside the grid gaps, regardless of label width.
@@ -341,11 +293,6 @@ export const ProductCard = memo(function ProductCard({
 					>
 						{product.description ?? ''}
 					</p>
-
-					{/* stage-53 — بج‌های حالت سفارش: همیشه نمایش (رفع بگ ۱) — چه
-                                کالا موجود باشد چه ناموجود، چه حالتی محدود باشد چه آزاد؛
-                                همان سه بجِ صفحه‌ی اختصاصی محصول، اینجا در نسخه‌ی فشرده‌ی کارت */}
-					<div className="mb-2">{modeBadges}</div>
 
 					{hasSizes && (
 						<div className="flex min-w-0 flex-wrap gap-1.5 mb-2">

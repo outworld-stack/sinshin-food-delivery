@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { mock } from 'bun:test'
 import type { ReactElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 
 const react = { ...await import('react') }
 const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
@@ -62,7 +63,7 @@ cart.persist.setOptions({ storage: {
 const destinations: unknown[] = []
 mock.module('@tanstack/react-router', () => ({ useNavigate: () => (to: unknown) => destinations.push(to) }))
 mock.module('#/i18n', () => ({
-	useI18nSafe: () => ({ t: { 'cart.orbLabel': 'Cart: {n}', 'header.cart': 'Cart' }, fmt: { num: String } }),
+	useI18nSafe: () => ({ t: { 'cart.orbLabel': 'Go to Cart, {n} items', 'cart.goToCart': 'Go to Cart' }, fmt: { num: String } }),
 	tpl: (value: string, args: { n: string }) => value.replace('{n}', args.n),
 }))
 const { CartPulseOrb } = await import('../src/components/site/products/CartPulseOrb')
@@ -117,9 +118,13 @@ try {
 	assert.deepEqual(Object.keys((persisted as { state: object }).state), ['items'], 'add events are not persisted')
 
 	cart.getState().addItem(productId)
-	assert.equal(render()?.props['aria-label'], 'Cart: 3')
-	advance(4_999)
-	assert.equal(render()?.props.disabled, false, 'feedback stays active for the full five-second lap')
+	const firstAdd = render()
+	assert.equal(firstAdd?.props['aria-label'], 'Go to Cart, 3 items')
+	const markup = renderToStaticMarkup(firstAdd)
+	assert.match(markup, />Go to Cart<\/span>/, 'the button visibly identifies the cart action')
+	assert.match(markup, />3<\/span>/, 'the quantity appears in its own badge')
+	advance(9_999)
+	assert.equal(render()?.props.disabled, false, 'feedback stays active for ten seconds')
 	advance(1)
 	assert.equal(render()?.props.disabled, true, 'fading feedback is no longer interactive')
 	advance(200)
@@ -129,8 +134,8 @@ try {
 	render()
 	advance(3_000)
 	cart.getState().addItem(productId)
-	assert.equal(render()?.props['aria-label'], 'Cart: 5')
-	advance(2_200)
+	assert.equal(render()?.props['aria-label'], 'Go to Cart, 5 items')
+	advance(7_200)
 	assert.equal(render()?.props.disabled, false, 'an old add cannot dismiss a newer lap')
 	advance(2_800)
 	assert.equal(render()?.props.disabled, true)
@@ -138,13 +143,13 @@ try {
 	render()
 	advance(200)
 	assert.equal(render()?.props.disabled, false, 'adding during the fade cancels the pending dismissal')
-	advance(5_000)
+	advance(10_000)
 	assert.equal(render(), null)
 
 	cart.getState().updateQuantity(`${productId}|`, 99)
 	assert.equal(render(), null, 'quantity edits do not masquerade as product adds')
 	cart.getState().addItem(productId)
-	assert.equal(render()?.props['aria-label'], 'Cart: 99', 'merged adds still trigger at the quantity limit')
+	assert.equal(render()?.props['aria-label'], 'Go to Cart, 99 items', 'merged adds still trigger at the quantity limit')
 	cart.getState().clearCart()
 	assert.equal(render(), null, 'an emptied cart has no floating feedback')
 	cart.getState().addItem(productId)
@@ -160,7 +165,7 @@ try {
 	assert.equal(timers.size, 1)
 	unmount()
 	assert.equal(timers.size, 0, 'unmounting cannot leave pending state updates')
-	console.log('Cart orb regressions passed: hydration, five-second lifetime, repeated adds, fade restart, quantity limits, empty cart, navigation and cleanup.')
+	console.log('Cart orb regressions passed for the label, count badge, ten-second lifetime, repeated adds, fade restart, quantity limits, empty cart, navigation and cleanup.')
 } finally {
 	unmount()
 	globalThis.setTimeout = originalSetTimeout

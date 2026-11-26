@@ -119,6 +119,7 @@ export interface CategoryScrollerProps {
 
 export interface GalleryProps {
 	images: string[]
+	zoomable?: boolean
 	/**
 	 * stage-56 — تصویر مستقل سایزِ انتخاب‌شده (variant): اسلاید نخست گالری؛
 	 * تغییر آن → slideTo(0). null = بدون تصویر سایز (گالری مشترک محصول).

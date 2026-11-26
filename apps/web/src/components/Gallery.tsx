@@ -7,10 +7,12 @@
 
 // src/components/Gallery.tsx
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { SearchZoomIn } from 'reicon-react'
 import type { Swiper as SwiperType } from 'swiper'
 import { EffectCards, Keyboard, Mousewheel, Pagination } from 'swiper/modules'
 import { Swiper, SwiperSlide } from 'swiper/react'
+import { GalleryLightbox } from '#/components/site/gallery/GalleryLightbox'
 import { tpl, useI18n } from '#/i18n'
 import type { GalleryProps } from '#/types/shared/ui'
 import { isRealImageUrl } from '#/utils/image'
@@ -21,8 +23,9 @@ import 'swiper/css/effect-cards'
 import 'swiper/css/pagination'
 
 // رارد ۳۲ — alt دوزبانه («تصویر {n} گالری» با ارقام زبان فعال)
-export function Gallery({ images, leadImage }: GalleryProps) {
+export function Gallery({ images, leadImage, zoomable = false }: GalleryProps) {
 	const { t, fmt } = useI18n()
+	const [expanded, setExpanded] = useState<{ src: string; alt: string } | null>(null)
 
 	// stage-56 — instance سوایپر را نگه می‌داریم تا با تغییر سایز بتوانیم
 	// به اسلاید نخست slideTo کنیم — کل Swiper ریمانت نمی‌شود.
@@ -70,29 +73,39 @@ export function Gallery({ images, leadImage }: GalleryProps) {
 				// تعیین ابعاد استاندارد برای حفظ تناسب
 				className="w-full max-w-sm md:max-w-md lg:max-w-none aspect-4/5 lg:aspect-4/3 rounded-2xl"
 			>
-				{slides.map((src, index) => (
-					<SwiperSlide
-						key={src}
-						className="rounded-2xl overflow-hidden shadow-xl bg-white"
-					>
-						{/* round-12 — عکس‌های آپلودی URL واقعی‌اند؛ رشته‌های گرادیانتِ
-                موک قدیمی هنوز در داده‌ها ممکن‌اند — هر دو پشتیبانی می‌شوند */}
-						{isRealImageUrl(src) ? (
-							<img
-								src={src}
-								alt={tpl(t['gallery.alt'], { n: fmt.num(index + 1) })}
-								loading="lazy"
-								decoding="async"
-								className="absolute inset-0 w-full h-full object-cover"
-							/>
-						) : (
-							<div
-								className={`absolute inset-0 w-full h-full bg-linear-to-br ${src}`}
-							></div>
-						)}
-					</SwiperSlide>
-				))}
+				{slides.map((src, index) => {
+					const alt = tpl(t['gallery.alt'], { n: fmt.num(index + 1) })
+					const slideImage = isRealImageUrl(src) ? (
+						<img src={src} alt={alt} loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover" />
+					) : (
+						<div className={`absolute inset-0 size-full bg-linear-to-br ${src}`} />
+					)
+					return (
+						<SwiperSlide key={src} className="rounded-2xl overflow-hidden shadow-xl bg-white">
+							{({ isActive }) => zoomable ? (
+								<button
+									type="button"
+									tabIndex={isActive ? 0 : -1}
+									aria-label={`${t['gallery.zoom']}: ${alt}`}
+									aria-haspopup="dialog"
+									className="absolute inset-0 cursor-zoom-in focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-primary"
+									onClick={(event) => {
+										if (event.detail && !swiperRef.current?.allowClick) return
+										event.currentTarget.focus({ preventScroll: true })
+										setExpanded({ src, alt })
+									}}
+								>
+									{slideImage}
+									<span aria-hidden="true" className="pointer-events-none absolute top-3 end-3 rounded-full bg-black/60 p-2 text-white">
+										<SearchZoomIn size={18} />
+									</span>
+								</button>
+							) : slideImage}
+						</SwiperSlide>
+					)
+				})}
 			</Swiper>
+			{expanded && <GalleryLightbox src={expanded.src} alt={expanded.alt} onClose={() => setExpanded(null)} />}
 		</div>
 	)
 }

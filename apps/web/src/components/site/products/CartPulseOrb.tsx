@@ -4,7 +4,7 @@ import { tpl, useI18nSafe } from '#/i18n'
 import { useCartStore } from '#/stores/cartStore'
 
 // The same duration drives the CSS fuse and its lifetime, including reduced motion.
-const ORB_TRAVEL_MS = 5_000
+const ORB_TRAVEL_MS = 10_000
 const ORB_FADE_MS = 200
 
 type OrbPhase = 'hidden' | 'running' | 'fading'
@@ -68,7 +68,6 @@ export const CartPulseOrb = memo(function CartPulseOrb({
 				navigate({ to: '/cart' })
 			}}
 			aria-label={tpl(t['cart.orbLabel'], { n: fmt.num(totalItems) })}
-			title={t['header.cart']}
 			style={
 				{
 					'--cart-orb-duration': `${ORB_TRAVEL_MS}ms`,
@@ -78,7 +77,7 @@ export const CartPulseOrb = memo(function CartPulseOrb({
 						: undefined,
 				} as CSSProperties
 			}
-			className={`cart-orb fixed bottom-safe right-6 z-40 flex lg:hidden w-14 h-14 md:w-16 md:h-16 items-center justify-center rounded-full cursor-pointer animate-pop-in focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary dark:focus-visible:outline-dark-primary ${
+			className={`cart-orb fixed bottom-safe right-6 z-40 flex lg:hidden size-[clamp(5.75rem,24vw,7rem)] items-center justify-center rounded-full cursor-pointer animate-pop-in focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary dark:focus-visible:outline-dark-primary ${
 				fading
 					? 'opacity-0 scale-75 pointer-events-none'
 					: 'opacity-100 scale-100'
@@ -95,11 +94,15 @@ export const CartPulseOrb = memo(function CartPulseOrb({
 
 			<span
 				aria-hidden="true"
-				className="pointer-events-none absolute inset-1 rounded-full bg-white dark:bg-[#1a0a0e] border border-gray-200 dark:border-white/10 shadow-xl flex items-center justify-center"
+				className="pointer-events-none absolute inset-1 flex items-center justify-center rounded-full border border-gray-200 dark:border-white/10 bg-white dark:bg-[#1a0a0e] px-3 text-center font-DanaDemiBold text-sm sm:text-base leading-tight text-primary dark:text-dark-primary text-balance shadow-xl"
 			>
-				<span className="font-DanaDemiBold text-base md:text-lg text-primary dark:text-dark-primary">
-					{fmt.num(totalItems)}
-				</span>
+				{t['cart.goToCart']}
+			</span>
+			<span
+				aria-hidden="true"
+				className="pointer-events-none absolute top-0 end-0 flex min-w-6 h-6 items-center justify-center rounded-full border-2 border-white dark:border-[#1a0a0e] bg-primary dark:bg-dark-primary px-1.5 font-DanaDemiBold text-xs text-white dark:text-gray-900 shadow-sm"
+			>
+				{fmt.num(totalItems)}
 			</span>
 		</button>
 	)
