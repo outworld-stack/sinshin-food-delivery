@@ -145,6 +145,53 @@ export class RedisService {
     return result === null ? null : result === 1
   }
 
+  /** One translator dispatch across all API replicas. A waiting ticket contains only a UUID. */
+  async claimTranslation(key: string, ticket: string, caller: 'admin' | 'background', leaseMs: number): Promise<'claimed' | 'waiting' | 'full' | null> {
+    const script = `
+      local active, admins, background, live = KEYS[1], KEYS[2], KEYS[3], KEYS[4]
+      local ticket = ARGV[1]
+      local clock = redis.call('TIME')
+      local now = tonumber(clock[1]) * 1000000 + tonumber(clock[2])
+      for _, expired in ipairs(redis.call('ZRANGEBYSCORE', live, '-inf', now)) do
+        redis.call('ZREM', admins, expired)
+        redis.call('ZREM', background, expired)
+        redis.call('ZREM', live, expired)
+      end
+      local queue = ARGV[2] == 'admin' and admins or background
+      local other = queue == admins and background or admins
+      local score = redis.call('ZSCORE', queue, ticket) or redis.call('ZSCORE', other, ticket)
+      local limit = queue == admins and 16 or 4
+      if not score and redis.call('ZCARD', queue) >= limit then return 'full' end
+      redis.call('ZREM', other, ticket)
+      redis.call('ZADD', queue, score or now, ticket)
+      redis.call('ZADD', live, now + 10000000, ticket)
+      redis.call('EXPIRE', queue, 12)
+      redis.call('EXPIRE', live, 12)
+      local first = redis.call('ZRANGE', admins, 0, 0)[1] or redis.call('ZRANGE', background, 0, 0)[1]
+      if first ~= ticket or not redis.call('SET', active, ticket, 'NX', 'PX', ARGV[3]) then return 'waiting' end
+      redis.call('ZREM', queue, ticket)
+      redis.call('ZREM', live, ticket)
+      return 'claimed'
+    `
+    return this.t(this.client.send('EVAL', [
+      script, '4', key, key + ':admins', key + ':background', key + ':live', ticket, caller, String(leaseMs),
+    ]), null)
+  }
+
+  /** Withdraw a waiter, or release its own execution lease after completion or a drain interval. */
+  async finishTranslation(key: string, ticket: string, drainMs: number): Promise<boolean> {
+    const script = `
+      for i = 2, 4 do redis.call('ZREM', KEYS[i], ARGV[1]) end
+      if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+      if tonumber(ARGV[2]) > 0 then return redis.call('PEXPIRE', KEYS[1], ARGV[2]) end
+      return redis.call('DEL', KEYS[1])
+    `
+    const result = await this.t<number | null>(this.client.send('EVAL', [
+      script, '4', key, key + ':admins', key + ':background', key + ':live', ticket, String(drainMs),
+    ]), null)
+    return result === 1
+  }
+
   /** Only the owning execution can mark success or replace its lease with a retry delay. */
   async finishScheduledJob(input: {
     leaseKey: string; doneKey: string; owner: string; success: boolean
@@ -211,6 +258,31 @@ export class RedisService {
     } catch {
       return null
     }
+  }
+
+  /** A missing preview has expired. A failed status read can be polled again. */
+  async readTranslationPreview(key: string): Promise<string | null | undefined> {
+    return this.t<string | null | undefined>(this.client.get(key), undefined)
+  }
+
+  /** Bound retained draft documents across replicas, including previews fulfilled from saved fields. */
+  async finishTranslationPreview(key: string, finishedIndex: string, value: string): Promise<boolean> {
+    const script = `
+      local clock = redis.call('TIME')
+      local now = tonumber(clock[1]) * 1000000 + tonumber(clock[2])
+      redis.call('SET', KEYS[1], ARGV[1], 'EX', 600)
+      redis.call('ZADD', KEYS[2], now, KEYS[1])
+      if redis.call('ZCARD', KEYS[2]) > 32 then
+        local oldest = redis.call('ZPOPMIN', KEYS[2])
+        redis.call('DEL', oldest[1])
+      end
+      redis.call('EXPIRE', KEYS[2], 600)
+      return 1
+    `
+    const result = await this.t<number | null>(this.client.send('EVAL', [
+      script, '2', key, finishedIndex, value,
+    ]), null)
+    return result === 1
   }
 
   async setJson(key: string, value: unknown, opts?: { ex?: number }): Promise<void> {

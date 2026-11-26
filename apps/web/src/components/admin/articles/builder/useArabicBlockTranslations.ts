@@ -204,6 +204,7 @@ export function useArabicBlockTranslations({
 		before: Map<string, number>,
 		allowManual = true,
 	) => {
+		if (!mounted.current) return
 		const block = source.blocks.find((item) => item.id === blockId)
 		const field =
 			block &&
@@ -247,7 +248,7 @@ export function useArabicBlockTranslations({
 			blockType: block.type,
 			fieldPath: [...path],
 			text: field.text,
-			})
+			}, () => mounted.current)
 		} catch (error) {
 			if (revisions.current.get(key) === before.get(key)) failures.current.set(key, error instanceof Error ? error.message : 'ترجمه ناموفق بود')
 			throw error
@@ -327,7 +328,7 @@ export function useArabicBlockTranslations({
 				result = await translateArticleBlocksPreview({
 				blocks: request,
 				...(blockId !== undefined ? { blockId } : {}),
-				})
+				}, () => mounted.current)
 			} catch (error) {
 				for (const key of requestedKeys) if (revisions.current.get(key) === before.get(key)) failures.current.set(key, error instanceof Error ? error.message : 'ترجمه ناموفق بود')
 				throw error

@@ -12,12 +12,17 @@ import { TranslationService } from '../src/domain/translation/translation.servic
 import { AppError, Err } from '../src/domain/shared/errors'
 import { asCategoryId, asProductId } from '../src/domain/shared/brand'
 import { Database } from '../src/infra/db/client'
+import { RedisService } from '../src/infra/redis/redis'
 import { products, productSizes, mainCategories, categories, articles, articleCategories, articleSubCategories,
   contentAbout, galleryImages, terms, packagingItems, settings, SETTING_KEYS, translationJobs } from '../src/infra/db/schema'
 
 const url = new URL(process.env.CONTENT_TEST_DATABASE_URL ?? process.env.DATABASE_URL ?? 'postgres://sinshin:sinshin_local@127.0.0.1:5432/sinshin')
 assert(['localhost', '127.0.0.1', '[::1]'].includes(url.hostname), 'Tests require local PostgreSQL')
 const scratch = `sinshin_content_worker_${process.pid}_${crypto.randomUUID().replaceAll('-', '')}`
+const redisUrl = new URL(process.env.REDIS_URL ?? 'redis://127.0.0.1:6379')
+assert(['127.0.0.1', 'localhost', '[::1]'].includes(redisUrl.hostname), 'Tests require local Redis')
+const redis = new RedisService(redisUrl.toString())
+const translatorUrl = `http://${crypto.randomUUID()}.content-worker.test`
 const adminUrl = new URL(url); adminUrl.pathname = '/postgres'
 const admin = new SQL(adminUrl.toString(), { max: 1, connectionTimeout: 5 })
 url.pathname = `/${scratch}`
@@ -38,6 +43,7 @@ const expectTranslatorRequest = async (pending: { entered: ReturnType<typeof def
 }
 let gate: { entered: ReturnType<typeof deferred>; release: ReturnType<typeof deferred> } | undefined
 let failText: string | undefined
+let upstreamFailure: (() => Response) | undefined
 const translate = async (texts: string[]) => {
   calls.push([...texts])
   assert.equal(texts.length, 1, 'every request contains exactly one source field')
@@ -47,11 +53,15 @@ const translate = async (texts: string[]) => {
   return texts.map(text => `عربي ${text}`)
 }
 globalThis.fetch = (async (input, init) => {
-  assert(String(input).startsWith('http://content-worker.test/'), 'No live translation/network requests')
+  assert(String(input).startsWith(`${translatorUrl}/`), 'No live translator requests')
   if (String(input).endsWith('/health')) return Response.json({ ready: true, model: 'mock' })
   const payload = JSON.parse(String(init?.body)) as { texts: string[]; source: string; target: string }
   assert.deepEqual(Object.keys(payload).sort(), ['source', 'target', 'texts'])
   assert.equal(payload.source, 'pes'); assert.equal(payload.target, 'arb')
+  if (upstreamFailure) {
+    calls.push([...payload.texts])
+    return upstreamFailure()
+  }
   try { return Response.json({ translations: await translate(payload.texts) }) }
   catch (error) {
     if (error instanceof Error && error.message === 'Deterministic field failure') return Response.json({ error: error.message }, { status: 422 })
@@ -235,8 +245,12 @@ try {
   const retryStart = calls.length; await worker.run('terms', ids.terms)
   assert.deepEqual(calls.slice(retryStart), [['قانون شکست']])
   pass('single-field failures persist their status and retry only the failed item')
-  const queue = new TranslationService({ db, config: { translatorUrl: 'http://content-worker.test' } as never,
-    menu: { bustCache: async () => { invalidations.push('product') } } as never,
+  let rejectMenuInvalidation = false
+  const queue = new TranslationService({ db, redis, config: { translatorUrl } as never,
+    menu: { bustCache: async () => {
+      if (rejectMenuInvalidation) throw new Error('Fixture cache refresh failed')
+      invalidations.push('product')
+    } } as never,
     articles: { bustCache: async () => { invalidations.push('article') } } as never })
   assert.equal((await queue.enqueueBulkMissing()).queued, 0, 'bulk skips every completed/manual/pending-review field')
   await mutate('gallery', { alt: 'متن جدید برای صف' })
@@ -379,16 +393,25 @@ try {
     await db.update(translationJobs).set({ nextAttemptAt: expiredAt }).where(eq(translationJobs.id, claimed.id))
     assert.equal(await queue.reapStuck(1000), 1, 'only an old start and old heartbeat are reaped')
     assert.equal((await db.select().from(translationJobs).where(eq(translationJobs.id, claimed.id)))[0]?.status, 'pending')
-    const restartedQueue = new TranslationService({ db, config: { translatorUrl: 'http://content-worker.test' } as never,
+    const restartedQueue = new TranslationService({ db, redis, config: { translatorUrl } as never,
       menu: { bustCache: async () => { invalidations.push('product') } } as never,
       articles: { bustCache: async () => { invalidations.push('article') } } as never })
     gate = restartGate
-    restartedAttempt = restartedQueue.processNext(); await expectTranslatorRequest(restartGate, restartedAttempt)
-    const [restarted] = await db.select().from(translationJobs).where(eq(translationJobs.id, claimed.id))
-    assert(restarted?.startedAt)
+    restartedAttempt = restartedQueue.processNext()
+    const claimDeadline = Date.now() + 5000
+    const readClaim = async () => (await db.select().from(translationJobs).where(eq(translationJobs.id, claimed.id)))[0]
+    let restarted = await readClaim()
+    while (restarted?.status !== 'running' && Date.now() < claimDeadline) {
+      await Bun.sleep(10)
+      restarted = await readClaim()
+    }
+    assert(restarted?.status === 'running' && restarted.startedAt)
     assert.notEqual(restarted.startedAt.getTime(), claimed.startedAt.getTime())
-    oldGate.release.resolve(); assert.equal(await oldAttempt, 'done')
-    const [stillRunning] = await db.select().from(translationJobs).where(eq(translationJobs.id, claimed.id))
+    assert.deepEqual(calls.slice(leaseStart), [[leaseName]], 'the replacement lease waits for the old translator dispatch')
+    oldGate.release.resolve()
+    await expectTranslatorRequest(restartGate, restartedAttempt)
+    assert.equal(await oldAttempt, 'done')
+    const stillRunning = await readClaim()
     assert.equal(stillRunning?.status, 'running', 'an old completion cannot finish the replacement attempt')
     assert.equal(stillRunning?.startedAt?.getTime(), restarted.startedAt.getTime())
     const untouched = await readContentRow(db, 'product', leaseId); assert(untouched)
@@ -552,10 +575,53 @@ try {
     assert.deepEqual((await db.select().from(terms).where(eq(terms.id, latestTermsId)))[0], inFlightSnapshot)
     pass('terms responses arriving after a new version are discarded without updating historical Arabic or retransmitting sibling items')
   } finally { obsoleteGate.release.resolve(); await Promise.allSettled([lateTermsWork]) }
+  assert.equal((await queue.enqueue('product', outageId)).queued, true)
+  const [outageJob] = await db.select().from(translationJobs).where(eq(translationJobs.entityId, outageId))
+  assert(outageJob)
+  const latestJob = async () => {
+    const [job] = await db.select().from(translationJobs).where(eq(translationJobs.id, outageJob.id))
+    assert(job); return job
+  }
+  const makeDue = () => db.update(translationJobs).set({ nextAttemptAt: new Date() }).where(eq(translationJobs.id, outageJob.id))
+  const failedRequests = calls.length
+  for (const status of [429, 503]) {
+    upstreamFailure = () => new Response(null, { status, headers: { 'Retry-After': '900' } })
+    const before = Date.now()
+    assert.equal(await queue.processNext(), 'translator-down')
+    const deferred = await latestJob()
+    assert.equal(deferred.status, 'pending')
+    assert.equal(deferred.attempts, 0)
+    assert(deferred.nextAttemptAt.getTime() >= before + 900_000)
+    await makeDue()
+  }
+  upstreamFailure = () => new Response(null, { status: 500 })
+  assert.equal(await queue.processNext(), 'failed')
+  const retryable = await latestJob()
+  assert.equal(retryable.status, 'pending')
+  assert.equal(retryable.attempts, 1)
+  assert(retryable.nextAttemptAt.getTime() > Date.now())
+  assert.deepEqual(calls.slice(failedRequests), Array.from({ length: 3 }, () => ['نام هنگام قطع مترجم']))
+  pass('explicit rate limits and outage responses honor Retry-After; a definitive service failure uses bounded durable backoff')
+
+  await makeDue()
+  upstreamFailure = () => { throw new TypeError('Mock connection was lost after dispatch') }
+  rejectMenuInvalidation = true
+  const beforeDisconnect = calls.length
+  assert.equal(await queue.processNext(), 'translator-down')
+  const ambiguous = await latestJob()
+  assert.equal(ambiguous.status, 'failed')
+  assert(ambiguous.lastError)
+  assert.equal(contentTranslationFields('product', await readContentRow(db, 'product', outageId))
+    .find(field => field.fieldId === 'name')?.error, ambiguous.lastError)
+  assert.equal(await queue.processNext(), 'empty')
+  assert.deepEqual(calls.slice(beforeDisconnect), [['نام هنگام قطع مترجم']])
+  pass('an ambiguous disconnect remains terminal after cache invalidation fails and sends no duplicate request or sibling')
+
   assert(invalidations.includes('product') && invalidations.includes('article') && invalidations.includes('temporaryClose'))
   console.log(`${checks} content worker regressions passed`)
 } finally {
   globalThis.fetch = originalFetch
+  await redis.close()
   await database?.close()
   if (created) await admin.unsafe(`drop database "${scratch}" with (force)`)
   await admin.close({ timeout: 5 })

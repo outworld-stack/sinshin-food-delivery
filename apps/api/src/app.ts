@@ -59,6 +59,7 @@ import type { GeoService } from '#/domain/geo/geo.service'
 import type { NotificationService } from '#/domain/notification/notification.service'
 import type { NeshanService } from '#/infra/maps/neshan.service'
 import type { TranslationService } from '#/domain/translation/translation.service'
+import { PreviewRequests } from '#/domain/translation/preview-requests'
 
 import { AppError } from '#/domain/shared/errors'
 import { createGeoGate } from '#/http/hooks/geo-gate'
@@ -264,6 +265,7 @@ export const buildApp = (deps: AppDeps) => {
         sessions: deps.sessions,
         admin2: deps.admin2,
         translation: deps.translation,
+        previews: new PreviewRequests(deps.redis),
       }),
     )
     // فاز-۲ — نوتیفیکیشن‌ها (صندوق + اشتراک پوش + broadcast ادمین)

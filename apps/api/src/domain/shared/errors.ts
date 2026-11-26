@@ -11,6 +11,10 @@ export type AppErrorCode =
   | 'BANNED'
   | 'INTERNAL_ERROR'
   | 'SERVICE_UNAVAILABLE'
+  | 'TRANSLATOR_AUTH_ERROR'
+  | 'TRANSLATOR_TIMEOUT'
+  | 'TRANSLATOR_UPSTREAM_ERROR'
+  | 'PREVIEW_STATUS_UNAVAILABLE'
 
 export class AppError extends Error {
   constructor(

@@ -228,6 +228,8 @@ export function useContentTranslationDraft({
 		const version = versions.current.get(field.fieldId)
 		const sourceKey = latest.current.key
 		pending.current.set(field.fieldId, token)
+		const stillEditing = () => mounted.current && latest.current.key === sourceKey
+			&& pending.current.get(field.fieldId) === token && versions.current.get(field.fieldId) === version
 		failed.current.delete(field.fieldId)
 		redraw()
 		try {
@@ -245,7 +247,7 @@ export function useContentTranslationDraft({
 					fieldPath: [...field.fieldPath],
 					sourceText: field.sourceText,
 					revision: field.revision,
-				})
+				}, stillEditing)
 				if (
 					result.entityType !== entityType ||
 					result.entityId !== entityId ||
@@ -258,16 +260,13 @@ export function useContentTranslationDraft({
 				value = result.value
 			} else {
 				// New/unsaved drafts have no stored source to validate. Preview exactly one text, then bind save proof.
-				value = (await translatePreview([field.sourceText]))[0]
+				value = (await translatePreview([field.sourceText], stillEditing))[0]
 			}
 			const current = latest.current.fields.find(
 				(item) => item.fieldId === field.fieldId,
 			)
 			if (
-				!mounted.current ||
-				latest.current.key !== sourceKey ||
-				pending.current.get(field.fieldId) !== token ||
-				versions.current.get(field.fieldId) !== version ||
+				!stillEditing() ||
 				current?.sourceText !== field.sourceText ||
 				pathKey(current.fieldPath) !== pathKey(field.fieldPath) ||
 				statusOf(current) === 'translated'
@@ -279,9 +278,9 @@ export function useContentTranslationDraft({
 				)
 			return value?.trim()
 		} catch (error) {
+			if (!stillEditing()) return
 			const current = latest.current.fields.find(item => item.fieldId === field.fieldId)
-			if (mounted.current && latest.current.key === sourceKey && versions.current.get(field.fieldId) === version
-				&& current?.sourceText === field.sourceText && pathKey(current.fieldPath) === pathKey(field.fieldPath)) {
+			if (current?.sourceText === field.sourceText && pathKey(current.fieldPath) === pathKey(field.fieldPath)) {
 				failed.current.add(field.fieldId)
 				redraw()
 			}
@@ -314,7 +313,9 @@ export function useContentTranslationDraft({
 		}
 	}
 	const translateEligible = async () => {
+		const draft = baseline.current
 		for (const item of fields) {
+			if (!mounted.current || baseline.current !== draft) return
 			if (
 				item.origin !== 'automatic' ||
 				!['missing', 'needs-retranslation'].includes(statusOf(item)) ||

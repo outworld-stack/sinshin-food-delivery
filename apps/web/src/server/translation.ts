@@ -19,15 +19,59 @@ import type {
 } from '@sinshin/shared'
 import { authJson } from '#/lib/api-fetch'
 
+type PreviewStatus<T> = { status: 'pending' } | { status: 'completed'; result: T }
+
+function canRetryStatusRead(error: unknown): boolean {
+	if (!(error instanceof Error)) return false
+	const status = 'status' in error ? error.status : undefined
+	if (typeof status !== 'number') return error instanceof TypeError || error.name === 'TimeoutError'
+	const code = 'code' in error ? error.code : undefined
+	if (code !== undefined) return code === 'OFFLINE' || code === 'PREVIEW_STATUS_UNAVAILABLE'
+	// A proxy can return an empty or HTML gateway error before the API answers.
+	return status === 502 || status === 503 || status === 504
+}
+
+/** The proxy's 15-second response-header budget applies separately to admission and each status read. */
+async function requestPreview<T extends object>(
+	path: string,
+	body: unknown,
+	stillEditing: () => boolean = () => true,
+): Promise<T> {
+	const checkEditor = () => {
+		if (!stillEditing()) throw new DOMException('ویرایش این پیش‌نویس پایان یافته است.', 'AbortError')
+	}
+	checkEditor()
+	const accepted = await authJson<T | { requestId: string }>(path, 'POST', body, {
+		headers: { Prefer: 'respond-async' },
+	})
+	// An older API can ignore Prefer and return the original response inline.
+	if (!('requestId' in accepted)) return accepted
+
+	const statusPath = `/admin/translate/requests/${encodeURIComponent(accepted.requestId)}`
+	let failedReads = 0
+	while (true) {
+		checkEditor()
+		try {
+			const state = await authJson<PreviewStatus<T>>(statusPath, 'GET')
+			if (state.status === 'completed') return state.result
+			if (state.status !== 'pending') throw new Error('پاسخ وضعیت ترجمه نامعتبر است.')
+			failedReads = 0
+		} catch (error) {
+			if (!canRetryStatusRead(error) || ++failedReads > 2) throw error
+		}
+		await new Promise(resolve => setTimeout(resolve, 3_000))
+	}
+}
+
 /**
  * پیشنهاد ماشینی برای پر کردن فرم — بدون نوشتن DB.
  * markdown-safe است؛ خروجی را ادمین بازبینی و خودش ذخیره می‌کند (→ دستی).
  */
-export async function translatePreview(texts: string[]): Promise<string[]> {
-	const res = await authJson<TranslationPreviewResult>(
+export async function translatePreview(texts: string[], stillEditing?: () => boolean): Promise<string[]> {
+	const res = await requestPreview<TranslationPreviewResult>(
 		'/admin/translate/preview',
-		'POST',
 		{ texts },
+		stillEditing,
 	)
 	return res.translations
 }
@@ -42,15 +86,15 @@ export interface ContentFieldTranslationRequest {
 }
 
 /** The server validates this one saved field before contacting the translator. */
-export async function translateContentField(input: ContentFieldTranslationRequest): Promise<ContentFieldTranslationRequest & { value: string }> {
-	return authJson('/admin/translate/field', 'POST', {
+export async function translateContentField(input: ContentFieldTranslationRequest, stillEditing?: () => boolean): Promise<ContentFieldTranslationRequest & { value: string }> {
+	return requestPreview('/admin/translate/field', {
 		entityType: input.entityType,
 		entityId: input.entityId,
 		fieldId: input.fieldId,
 		fieldPath: [...input.fieldPath],
 		sourceText: input.sourceText,
 		revision: input.revision,
-	}, { timeoutMs: 180_000 })
+	}, stillEditing)
 }
 
 /** Separate Arabic block document for admin review; does not save the article. */
@@ -58,12 +102,11 @@ export async function translateArticleBlocksPreview(input: {
 	blocks: ArticleBlocksDoc
 	blocksAr?: ArticleBlocksDoc | null
 	blockId?: string
-}): Promise<ArticleBlocksDoc> {
-	const result = await authJson<{ blocksAr: ArticleBlocksDoc }>(
+}, stillEditing?: () => boolean): Promise<ArticleBlocksDoc> {
+	const result = await requestPreview<{ blocksAr: ArticleBlocksDoc }>(
 		'/admin/translate/blocks',
-		'POST',
 		input,
-		{ timeoutMs: 180_000 },
+		stillEditing,
 	)
 	return result.blocksAr
 }
@@ -88,10 +131,9 @@ export async function translateArticleBlockField(input: {
 	blockType: ArticleBlockType
 	fieldPath: ArticleBlockTextPath
 	text: string
-}): Promise<ArticleBlockFieldPreview> {
-	return authJson<ArticleBlockFieldPreview>(
+}, stillEditing?: () => boolean): Promise<ArticleBlockFieldPreview> {
+	return requestPreview<ArticleBlockFieldPreview>(
 		'/admin/translate/block-field',
-		'POST',
 		{
 			...(input.entityType && input.entityId ? { entityType: input.entityType, entityId: input.entityId, revision: input.revision ?? 0 } : {}),
 			blockId: input.blockId,
@@ -99,7 +141,7 @@ export async function translateArticleBlockField(input: {
 			fieldPath: [...input.fieldPath],
 			text: input.text,
 		},
-		{ timeoutMs: 180_000 },
+		stillEditing,
 	)
 }
 

@@ -167,6 +167,7 @@ assert.equal((await usersApp.handle(request(addressPath, 'DELETE'))).status, 200
 let enqueued = 0
 const translateApp = appWithErrors().use(adminTranslateRoutes({
   sessions: sessions as never, admin2: admin2 as never,
+  previews: {} as never,
   translation: {
     enqueue: async () => { enqueued++; return { queued: true } },
     enqueueBulkMissing: async () => { enqueued++; return { queued: 1 } },

@@ -8,33 +8,46 @@ import {
 import type { Db, DbOrTx } from '#/infra/db/client'
 import { AppError, Err } from '#/domain/shared/errors'
 import { readContentRow, writeContentRow, type ContentRow } from './content-translation.store'
+import { TranslatorError, type TranslationCall } from './translate-client'
 
 type FieldRequest = { entityType: ContentEntityType; entityId: string; fieldId: string; fieldPath: ContentFieldPath; sourceText: string; revision: number }
 type BlockField = { blockId: string; blockType: ArticleBlockType; path: ArticleBlockTextPath; itemId?: string; text: string; revision: number; maxLength: number }
 const sameBlockField = (candidate: BlockField, selected: BlockField) => candidate.blockId === selected.blockId && candidate.blockType === selected.blockType
   && (selected.itemId ? candidate.itemId === selected.itemId : JSON.stringify(candidate.path) === JSON.stringify(selected.path))
+const interruptsTranslation = (error: unknown) => error instanceof TranslatorError
+  ? error.code !== 'VALIDATION_ERROR'
+  : error instanceof AppError && error.code === 'SERVICE_UNAVAILABLE'
 
 /** Uses the existing text planner and block primitives, with one guarded write per field. */
 export class ContentTranslationWorker {
-  private readonly inFlight = new Map<string, Promise<string>>()
-  constructor(private readonly deps: { db: Db; translate: (texts: string[]) => Promise<string[]>; invalidate: (type: ContentEntityType) => Promise<void> }) {}
+  private readonly inFlight = new Map<string, { result: Promise<string>; call: TranslationCall }>()
+  constructor(private readonly deps: { db: Db; translate: (texts: string[], call: TranslationCall) => Promise<string[]>; invalidate: (type: ContentEntityType) => Promise<void> }) {}
 
-  private async translate(type: ContentEntityType, id: string, field: ContentTranslationField): Promise<string> {
+  private async translate(type: ContentEntityType, id: string, field: ContentTranslationField, call: TranslationCall): Promise<string> {
     if (field.sourceText.length > 1_000_000) throw Err.validation('The source exceeds the translation request limit.')
     const key = JSON.stringify([type, id.toLowerCase(), field.fieldId, field.sourceText, field.revision])
+    const requestId = call.requestId ?? crypto.randomUUID()
     const existing = this.inFlight.get(key)
-    if (existing) return existing
+    if (existing) {
+      // An admin waiting for this exact field promotes its existing entry in the admission queue.
+      if (call.caller === 'admin') existing.call.caller = 'admin'
+      console.info('[translate] shared field request', {
+        requestId, caller: call.caller, sharedRequestId: existing.call.requestId,
+      })
+      return existing.result
+    }
+    const fieldCall = { ...call, requestId }
     const request = (async () => {
-      const [value] = await this.deps.translate([field.sourceText])
+      const [value] = await this.deps.translate([field.sourceText], fieldCall)
       if (!value?.trim()) throw Err.validation('The translator returned an empty value.')
       if (value.trim().length > field.maxLength) throw Err.validation('The translation exceeds this field’s limit. Review a shorter Arabic version.')
       return value.trim()
     })()
-    this.inFlight.set(key, request)
-    try { return await request } finally { if (this.inFlight.get(key) === request) this.inFlight.delete(key) }
+    this.inFlight.set(key, { result: request, call: fieldCall })
+    try { return await request } finally { this.inFlight.delete(key) }
   }
 
-  async previewField(input: FieldRequest): Promise<FieldRequest & { value: string }> {
+  async previewField(input: FieldRequest, call: TranslationCall = { caller: 'admin' }): Promise<FieldRequest & { value: string }> {
     const row = await readContentRow(this.deps.db, input.entityType, input.entityId)
     if (!row) throw Err.notFound('Content not found.')
     const field = contentTranslationFields(input.entityType, row).find(candidate => candidate.fieldId === input.fieldId
@@ -42,7 +55,7 @@ export class ContentTranslationWorker {
     if (!field || field.sourceText !== input.sourceText || field.revision !== input.revision
       || !field.sourceText.trim() || field.sourceText.length > 1_000_000) throw Err.validation('Invalid field or stale source revision. Reload the content.')
     if (field.value !== null && field.status === 'translated') return { ...input, value: field.value }
-    const value = await this.translate(input.entityType, input.entityId, field)
+    const value = await this.translate(input.entityType, input.entityId, field, call)
     const current = await readContentRow(this.deps.db, input.entityType, input.entityId)
     const latest = contentTranslationFields(input.entityType, current).find(candidate => candidate.fieldId === field.fieldId)
     if (!latest || latest.sourceText !== field.sourceText || latest.revision !== field.revision
@@ -50,7 +63,7 @@ export class ContentTranslationWorker {
     return { ...input, value }
   }
 
-  async previewStoredBlockField(input: { entityType: 'article' | 'about'; entityId: string; blockId: string; blockType: ArticleBlockType; fieldPath: ArticleBlockTextPath; text: string; revision: number }): Promise<string> {
+  async previewStoredBlockField(input: { entityType: 'article' | 'about'; entityId: string; blockId: string; blockType: ArticleBlockType; fieldPath: ArticleBlockTextPath; text: string; revision: number }, call: TranslationCall = { caller: 'admin' }): Promise<string> {
     const find = (row: ContentRow | null) => {
       const source = row?.blocks as ArticleBlocksDoc | null
       const block = source?.blocks.find(candidate => candidate.id === input.blockId && candidate.type === input.blockType)
@@ -64,9 +77,9 @@ export class ContentTranslationWorker {
     const field = find(await readContentRow(this.deps.db, input.entityType, input.entityId))
     if (!field || field.text !== input.text || field.revision !== input.revision) throw Err.validation('The saved block source or revision changed. Reload the content.')
     if (field.value.trim()) return field.value
-    const value = await this.translate(input.entityType, input.entityId, { fieldId: JSON.stringify([input.blockId, input.blockType, input.fieldPath]),
+    const value = await this.translate(input.entityType, input.entityId, { fieldId: JSON.stringify([input.blockId, input.blockType, field.itemId ?? input.fieldPath]),
       fieldPath: field.path, sourceText: field.text, revision: field.revision, maxLength: field.maxLength,
-      value: null, origin: 'automatic', status: 'missing' })
+      value: null, origin: 'automatic', status: 'missing' }, call)
     const latest = find(await readContentRow(this.deps.db, input.entityType, input.entityId))
     if (!latest || latest.itemId !== field.itemId || latest.text !== field.text || latest.revision !== field.revision) throw Err.validation('The block field changed while translation was running.')
     return value
@@ -91,7 +104,19 @@ export class ContentTranslationWorker {
     return eligibleContentTranslationFields(type, row).length > 0 || ((type === 'article' || type === 'about') && this.blockFields(row).length > 0)
   }
 
-  async run(type: ContentEntityType, id: string, isActive: (tx?: DbOrTx) => Promise<boolean> = async () => true): Promise<void> {
+  private async recordFailure(type: ContentEntityType, call: TranslationCall, error: unknown, write: (tx: DbOrTx) => Promise<boolean | undefined>) {
+    try {
+      if (await this.deps.db.transaction(write)) await this.deps.invalidate(type)
+    } catch (recordingError) {
+      if (!(error instanceof TranslatorError)) throw recordingError
+      // A failed metadata write or cache refresh cannot make an ambiguous translator dispatch safe to repeat.
+      console.error('[translate] could not record field failure', { requestId: call.requestId, caller: call.caller,
+        jobAttempt: call.jobAttempt, entityType: type, reason: error.reason })
+      throw error
+    }
+  }
+
+  async run(type: ContentEntityType, id: string, isActive: (tx?: DbOrTx) => Promise<boolean> = async () => true, call: TranslationCall = { caller: 'background' }): Promise<void> {
     const row = await readContentRow(this.deps.db, type, id)
     if (!row) return
     id = String(row.id)
@@ -102,7 +127,7 @@ export class ContentTranslationWorker {
         const beforeRequest = await readContentRow(this.deps.db, type, id)
         const selected = eligibleContentTranslationFields(type, beforeRequest).find(candidate => candidate.fieldId === field.fieldId)
         if (!selected || selected.sourceText !== field.sourceText || selected.revision !== field.revision) continue
-        const value = await this.translate(type, id, field)
+        const value = await this.translate(type, id, field, call)
         const wrote = await this.deps.db.transaction(async tx => {
           const current = await readContentRow(tx, type, id, true)
           if (!current) return false
@@ -117,7 +142,7 @@ export class ContentTranslationWorker {
         if (wrote) await this.deps.invalidate(type)
       } catch (error) {
         failure ??= error
-        const wrote = await this.deps.db.transaction(async tx => {
+        await this.recordFailure(type, call, error, async tx => {
           const current = await readContentRow(tx, type, id, true)
           if (!current) return
           if (!await isActive(tx)) return
@@ -130,8 +155,7 @@ export class ContentTranslationWorker {
           await writeContentRow(tx, type, id, updated)
           return true
         })
-        if (wrote) await this.deps.invalidate(type)
-        if (error instanceof AppError && error.code === 'SERVICE_UNAVAILABLE') throw error
+        if (interruptsTranslation(error)) throw error
       }
     }
     if (type === 'article' || type === 'about') {
@@ -142,7 +166,7 @@ export class ContentTranslationWorker {
           const selected = beforeRequest && this.blockFields(beforeRequest).find(candidate => sameBlockField(candidate, field))
           if (!selected || selected.text !== field.text || selected.revision !== field.revision) continue
           const value = await this.translate(type, id, { fieldId: JSON.stringify([field.blockId, field.blockType, field.itemId ?? field.path]), fieldPath: selected.path,
-            sourceText: field.text, revision: field.revision, maxLength: field.maxLength, value: null, origin: 'automatic', status: 'missing' })
+            sourceText: field.text, revision: field.revision, maxLength: field.maxLength, value: null, origin: 'automatic', status: 'missing' }, call)
           const wrote = await this.deps.db.transaction(async tx => {
             const current = await readContentRow(tx, type, id, true)
             if (!current) return false
@@ -160,7 +184,7 @@ export class ContentTranslationWorker {
           if (wrote) await this.deps.invalidate(type)
         } catch (error) {
           failure ??= error
-          const wrote = await this.deps.db.transaction(async tx => {
+          await this.recordFailure(type, call, error, async tx => {
             const current = await readContentRow(tx, type, id, true)
             if (!current || row.blocksAr && !current.blocksAr) return
             if (!await isActive(tx)) return
@@ -180,8 +204,7 @@ export class ContentTranslationWorker {
             await writeContentRow(tx, type, id, reconcileContentTranslation(type, id, current, { ...current, blocksAr: translated }))
             return true
           })
-          if (wrote) await this.deps.invalidate(type)
-          if (error instanceof AppError && error.code === 'SERVICE_UNAVAILABLE') throw error
+          if (interruptsTranslation(error)) throw error
         }
       }
       if (type === 'article') await this.deriveArticleContent(id, isActive)

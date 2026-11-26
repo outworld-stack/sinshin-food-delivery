@@ -19,10 +19,8 @@ import type { TranslationService } from '#/domain/translation/translation.servic
  *     بالاست ادامه می‌دهد؛ گلوگاه خودِ مترجم است (قفل تک‌دسته‌ای
  *     کانتینر) پس فشاری وارد نمی‌کنیم — یک کار در هر لحظه.
  *
- * مترجم پایین: اولین خطای SERVICE_UNAVAILABLE حلقه را می‌بندد؛
- * تلاشِ آن کار بازگردانده می‌شود (نگاه کنید به translation.service)
- * و تیک بعدی دوباره می‌آید — صف فقط در انتظار می‌ماند، چیزی از کار
- * نمی‌افتد.
+ * Jobs deferred before processing retain their attempt budget. Ambiguous
+ * dispatch failures are terminal; both outcomes stop this tick.
  */
 export class AutoTranslateJob implements IntervalJob {
   readonly name = 'auto-translate'
@@ -49,7 +47,7 @@ export class AutoTranslateJob implements IntervalJob {
       const r = await this.deps.translation.processNext()
       if (r === 'empty') break
       if (r === 'translator-down') {
-        console.warn('[cron:auto-translate] مترجم در دسترس نیست — این تیک رها شد')
+        console.warn('[cron:auto-translate] اجرای این نوبت ترجمه متوقف شد. جزئیات درخواست در گزارش مترجم ثبت شده است.')
         break
       }
       processed++

@@ -5,6 +5,7 @@ import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/bun-sql/migrator'
 import { bindArticleBlockItemIdentities, getArticleBlockTextFields, readArticleBlockText, reconcileArticleBlocksTranslation, reconcileContentTranslation, setArticleBlockTranslations, type ArticleBlocksDoc } from '@sinshin/shared'
 import { ContentTranslationWorker } from '../src/domain/translation/content-translation.worker'
+import type { TranslationCall } from '../src/domain/translation/translate-client'
 import { readContentRow } from '../src/domain/translation/content-translation.store'
 import { Database } from '../src/infra/db/client'
 import { articleCategories, articles } from '../src/infra/db/schema'
@@ -21,6 +22,7 @@ const required = <T>(value: T | null | undefined): T => { assert.ok(value !== nu
 const deferred = () => { let resolve: () => void = () => {}; const promise = new Promise<void>(done => { resolve = done }); return { promise, resolve } }
 let gate: { entered: ReturnType<typeof deferred>; release: ReturnType<typeof deferred> } | undefined
 const calls: string[][] = []
+const translationCalls: TranslationCall[] = []
 let invalidations = 0
 let failText: string | undefined
 let checks = 0
@@ -40,8 +42,9 @@ try {
 	await db.insert(articleCategories).values({ id: categoryId, name: 'دسته', slug: 'blocks' })
 	const id = crypto.randomUUID()
 	await db.insert(articles).values(reconcileContentTranslation('article', id, null, { id, title: 'مقاله', titleAr: 'مقال', excerpt: 'خلاصه', excerptAr: 'ملخص', content: 'متن', contentAr: 'نص', categoryId, blocks: source, blocksAr: reviewed }))
-	const worker = new ContentTranslationWorker({ db, translate: async texts => {
+	const worker = new ContentTranslationWorker({ db, translate: async (texts, call) => {
 		assert.equal(texts.length, 1); calls.push([...texts])
+		translationCalls.push(call)
 		const pending = gate; gate = undefined
 		if (pending) { pending.entered.resolve(); await pending.release.promise }
 		if (texts[0] === failText) { failText = undefined; throw new Error('Mock field failure') }
@@ -78,16 +81,36 @@ try {
 	const pendingGate = { entered: deferred(), release: deferred() }; gate = pendingGate
 	const running = worker.run('article', id)
 	await pendingGate.entered.promise
+	const selected = required(worker.blockFields(await row()).find(field => field.itemId === pendingList.props.itemIds?.[2]))
+	const backgroundCall = required(translationCalls.at(-1))
+	const priority = () => backgroundCall.caller
+	assert.equal(priority(), 'background')
+	const beforePreview = calls.length
+	const preview = worker.previewStoredBlockField({ entityType: 'article', entityId: id, blockId: 'list', blockType: 'list',
+		fieldPath: selected.path, text: selected.text, revision: selected.revision })
+	const previewError = preview.then(() => undefined, (error: unknown) => error)
+	try {
+		const deadline = Date.now() + 3_000
+		while (priority() !== 'admin' && Date.now() < deadline) await Bun.sleep(5)
+		assert.equal(priority(), 'admin', 'the selected queued field inherits admin priority')
+		assert.equal(calls.length, beforePreview, 'both callers share one request for the exact stored block item and revision')
+	} catch (error) {
+		pendingGate.release.resolve()
+		await Promise.allSettled([running, previewError])
+		throw error
+	}
 	const movedSource = structuredClone(pendingSource)
 	const movedList = required(movedSource.blocks[0]); assert.ok(movedList.type === 'list')
 	movedList.props.items = [pendingList.props.items[2] ?? '', pendingList.props.items[0] ?? '', pendingList.props.items[1] ?? '']
 	movedList.props.itemIds = [pendingList.props.itemIds?.[2] ?? '', pendingList.props.itemIds?.[0] ?? '', pendingList.props.itemIds?.[1] ?? '']
 	await saveBlocks(movedSource)
 	pendingGate.release.resolve(); await running
+	const obsoletePreview = await previewError
+	assert(obsoletePreview instanceof Error && /changed while translation was running/.test(obsoletePreview.message))
 	const movedResult = await row()
 	assert.equal(readArticleBlockText((movedResult.blocksAr as ArticleBlocksDoc).blocks[0], ['items', 0]), 'جديد اول انتظار')
 	assert.equal(readArticleBlockText((movedResult.blocksAr as ArticleBlocksDoc).blocks[0], ['items', 2]), 'جديد دوم تازه')
-	pass('in-flight worker results follow stable item IDs to their latest paths after order-only saves')
+	pass('admin joins promote the one in-flight block request; reordered items keep their guarded worker result and reject the stale preview path')
 
 	const staleSource = structuredClone(movedSource)
 	const staleList = required(staleSource.blocks[0]); assert.ok(staleList.type === 'list')

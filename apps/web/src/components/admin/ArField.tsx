@@ -149,7 +149,7 @@ export const ArField = memo(function ArField({
       && latest.current.value === value && !latest.current.disabled
     setIsPreviewing(true)
     try {
-      const translatedValue = translation ? await translation.translate() : (await translatePreview([source]))[0]
+      const translatedValue = translation ? await translation.translate() : (await translatePreview([source], isCurrent))[0]
       if (!isCurrent()) return
       const translated = translatedValue?.trim()
       if (!translated) {

@@ -24,6 +24,7 @@ import { and, count, desc, eq, inArray, max, sql } from 'drizzle-orm'
 
 import type { Db, DbOrTx } from '#/infra/db/client'
 import type { AppConfig } from '#/infra/config/env'
+import type { RedisService } from '#/infra/redis/redis'
 import type { MenuService } from '#/domain/menu/menu.service'
 import type { ArticleService } from '#/domain/article/article.service'
 import { asProductId } from '#/domain/shared/brand'
@@ -33,7 +34,7 @@ import { contentRows, readContentRow } from './content-translation.store'
 import { ContentTranslationWorker } from './content-translation.worker'
 import { AppError, Err } from '#/domain/shared/errors'
 import { isUniqueViolation } from '#/domain/shared/pg'
-import { TranslateClient } from '#/domain/translation/translate-client'
+import { TranslateClient, TranslatorError, type TranslationCall } from '#/domain/translation/translate-client'
 import { planText } from '#/domain/translation/markdown'
 import {
   productSizes,
@@ -101,10 +102,10 @@ export class TranslationService {
   private healthModel = ''
 
   constructor(
-    private readonly deps: { db: Db; config: AppConfig; menu: MenuService; articles: ArticleService; packaging?: PackagingService; settings?: SettingsService },
+    private readonly deps: { db: Db; config: AppConfig; menu: MenuService; articles: ArticleService; packaging?: PackagingService; settings?: SettingsService; redis: RedisService },
   ) {
-    this.client = new TranslateClient({ config: deps.config })
-    this.fields = new ContentTranslationWorker({ db: deps.db, translate: texts => this.translateTexts(texts), invalidate: async type => {
+    this.client = new TranslateClient({ config: deps.config, redis: deps.redis })
+    this.fields = new ContentTranslationWorker({ db: deps.db, translate: (texts, call) => this.translateTexts(texts, call), invalidate: async type => {
       if (['product', 'productSize', 'mainCategory', 'category', 'packagingItem'].includes(type)) await deps.menu.bustCache()
       if (['article', 'articleCategory', 'articleSubCategory'].includes(type)) await deps.articles.bustCache()
       if (type === 'packagingItem') deps.packaging?.bustCache()
@@ -115,7 +116,7 @@ export class TranslationService {
   // ═══════════════════════ مسیر ۱: preview (بدون نوشتن DB) ═══════════════════════
 
   /** پیشنهاد ترجمه — Markdown-aware؛ برای دکمه‌ی «ترجمه‌ی خودکار» فرم‌ها */
-  async preview(texts: string[]): Promise<string[]> {
+  async preview(texts: string[], call: TranslationCall = { caller: 'admin' }): Promise<string[]> {
     const cleaned = texts.map((t) => t.trim())
     if (cleaned.length === 0 || cleaned.some((t) => t === '')) {
       throw Err.validation('متن خالی قابل ترجمه نیست.')
@@ -124,7 +125,7 @@ export class TranslationService {
       throw Err.validation('متن خیلی طولانی است (سقف: ۱٬۰۰۰٬۰۰۰ کاراکتر).')
     }
     if (cleaned.reduce((length, text) => length + text.length, 0) > PREVIEW_MAX_CHARS) throw Err.validation('Preview input exceeds the total translation payload limit.')
-    return this.translateTexts(cleaned)
+    return this.translateTexts(cleaned, call)
   }
 
   /** A field preview sends exactly the selected source value, including its whitespace. */
@@ -136,7 +137,7 @@ export class TranslationService {
     entityType?: 'article' | 'about'
     entityId?: string
     revision?: number
-  }): Promise<{
+  }, call: TranslationCall = { caller: 'admin' }): Promise<{
     blockId: string
     blockType: ArticleBlockType
     fieldPath: ArticleBlockTextPath
@@ -155,11 +156,11 @@ export class TranslationService {
     }
     if (input.entityType !== undefined || input.entityId !== undefined || input.revision !== undefined) {
       if (!input.entityType || !input.entityId || input.revision === undefined) throw Err.validation('Saved block previews require entity identity and revision.')
-      const translation = await this.fields.previewStoredBlockField({ ...input, entityType: input.entityType, entityId: input.entityId, revision: input.revision })
+      const translation = await this.fields.previewStoredBlockField({ ...input, entityType: input.entityType, entityId: input.entityId, revision: input.revision }, call)
       return { blockId: input.blockId, blockType: input.blockType, fieldPath: [...input.fieldPath], sourceText: input.text, translation,
         entityType: input.entityType, entityId: input.entityId, revision: input.revision }
     }
-    const [translation] = await this.client.translate([input.text])
+    const [translation] = await this.client.translate([input.text], call)
     return {
       blockId: input.blockId,
       blockType: input.blockType,
@@ -170,7 +171,7 @@ export class TranslationService {
   }
 
   /** Translate only text into a separate review document; URLs and coordinates never enter the translator. */
-  async previewBlocks(input: { blocks: unknown; blocksAr?: unknown; blockId?: string }): Promise<ArticleBlocksDoc> {
+  async previewBlocks(input: { blocks: unknown; blocksAr?: unknown; blockId?: string }, call: TranslationCall = { caller: 'admin' }): Promise<ArticleBlocksDoc> {
     const source = input.blocks as ArticleBlocksDoc | null
     if (!source || source.version !== 1 || !Array.isArray(source.blocks) || source.blocks.length > 200) {
       throw Err.validation('سند بلوکی مقاله معتبر نیست.')
@@ -197,7 +198,7 @@ export class TranslationService {
       }
     }
     if (queue.length > 0) {
-      const translations = await this.translateTexts(queue.map(field => field.text))
+      const translations = await this.translateTexts(queue.map(field => field.text), call)
       out = setArticleBlockTranslations(source, out, queue.map((field, index) => ({
         ...field, text: translations[index]?.trim() ?? '',
       })), 'automatic') ?? out
@@ -212,10 +213,10 @@ export class TranslationService {
   }
 
   /** چند متن → چند متن؛ هرکدام plan خودش را دارد و همه در دسته‌ای واحد می‌روند */
-  private async translateTexts(texts: string[]): Promise<string[]> {
+  private async translateTexts(texts: string[], call: TranslationCall): Promise<string[]> {
     const plans = texts.map((t) => planText(t))
     const flat = plans.flatMap((p) => p.segments)
-    const translated = await this.client.translate(flat)
+    const translated = await this.client.translate(flat, call)
     let idx = 0
     return plans.map((p) => {
       const slice = translated.slice(idx, idx + p.segments.length)
@@ -316,20 +317,23 @@ export class TranslationService {
         .where(and(eq(translationJobs.id, job.id), eq(translationJobs.status, 'running'), eq(translationJobs.startedAt, job.startedAt)))
       return 'done'
     } catch (err) {
-      // مترجم پایین — تلاش را برمی‌گردانیم؛ صف بعداً خودش دوباره می‌آید
-      if (err instanceof AppError && err.code === 'SERVICE_UNAVAILABLE') {
+      const translatorError = err instanceof TranslatorError ? err : undefined
+      const msg = err instanceof AppError ? err.message.slice(0, 500) : 'An unexpected translation job error occurred.'
+      if (translatorError ? translatorError.retryDisposition === 'defer' : err instanceof AppError && err.code === 'SERVICE_UNAVAILABLE') {
+        const retryAfterSeconds = translatorError?.retryAfterSeconds ?? 300
         await this.returnToPending(job, { attempts: Math.max(job.attempts - 1, 0),
-          nextAttemptAt: new Date(Date.now() + 5 * 60_000), lastError: 'Translator unavailable; retry in five minutes.' })
+          nextAttemptAt: new Date(Date.now() + Math.max(1, retryAfterSeconds) * 1000), lastError: msg })
         return 'translator-down'
       }
-      const msg = (err instanceof Error ? err.message : String(err)).slice(0, 500)
-      if (job.attempts >= job.maxAttempts) {
+      if (translatorError?.retryDisposition === 'terminal' || job.attempts >= job.maxAttempts) {
         await this.deps.db
           .update(translationJobs)
           .set({ status: 'failed', lastError: msg, finishedAt: new Date() })
           .where(and(eq(translationJobs.id, job.id), eq(translationJobs.status, 'running'), eq(translationJobs.startedAt, job.startedAt)))
-        console.error(`[translate] job ${job.entityType}/${job.entityId} نهایتاً شکست خورد:`, msg)
-        return 'failed'
+        console.error('[translate] job failed', { requestId: job.id, caller: 'background', attempt: job.attempts,
+          status: err instanceof AppError ? err.status : 500, reason: msg })
+        // An ambiguous transport failure or service credential error stops this tick as well.
+        return translatorError?.retryDisposition === 'terminal' && translatorError.code !== 'VALIDATION_ERROR' ? 'translator-down' : 'failed'
       }
       // backoff تصاعدی: ~۳۰s بعد تلاش اول، ~۱۲۰s بعد دومی
       const backoffMs = 30_000 * job.attempts * job.attempts
@@ -340,7 +344,9 @@ export class TranslationService {
     }
   }
 
-  async previewField(input: Parameters<ContentTranslationWorker['previewField']>[0]) { return this.fields.previewField(input) }
+  async previewField(input: Parameters<ContentTranslationWorker['previewField']>[0], call: TranslationCall = { caller: 'admin' }) {
+    return this.fields.previewField(input, call)
+  }
 
   private async runJob(job: ClaimedJob): Promise<string | null> {
     const isActive = async (tx?: DbOrTx) => {
@@ -349,7 +355,7 @@ export class TranslationService {
       ))
       return (tx ? await query.for('share') : await query).length > 0
     }
-    await this.fields.run(job.entityType, job.entityId, isActive)
+    await this.fields.run(job.entityType, job.entityId, isActive, { caller: 'background', requestId: job.id, jobAttempt: job.attempts })
     if (!await isActive()) return null
     if (job.entityType === 'product') {
       const sizes = await this.deps.db.select({ id: productSizes.id }).from(productSizes).where(eq(productSizes.productId, asProductId(job.entityId)))

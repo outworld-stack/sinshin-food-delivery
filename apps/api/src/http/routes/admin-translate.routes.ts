@@ -12,6 +12,8 @@ import type { TranslationEntityType } from '@sinshin/shared'
 import type { SessionService } from '#/domain/auth/session.service'
 import type { Admin2Service, Admin2Permissions } from '#/domain/admin2/admin2.service'
 import type { TranslationService } from '#/domain/translation/translation.service'
+import type { PreviewRequests } from '#/domain/translation/preview-requests'
+import type { TranslationCall } from '#/domain/translation/translate-client'
 import { Err } from '#/domain/shared/errors'
 import { requireAdmin2 } from '#/http/hooks/require-admin2'
 import { articleBlockFieldPathSchema, articleBlockTypeSchema, blocksArDocSchema, blocksDocSchema } from './articles.routes'
@@ -67,15 +69,34 @@ export interface AdminTranslateRoutesDeps {
   sessions: SessionService
   admin2: Admin2Service
   translation: TranslationService
+  previews: PreviewRequests
 }
 
-export const adminTranslateRoutes = (deps: AdminTranslateRoutesDeps) =>
-  new Elysia({ prefix: '/admin/translate', tags: ['Admin / Translation'] })
+export const adminTranslateRoutes = (deps: AdminTranslateRoutesDeps) => {
+  function preview<T>(request: Request, owner: string, entityType: TranslationEntityType | undefined, work: (call: TranslationCall) => Promise<T>) {
+    if (!request.headers.get('prefer')?.split(',').some(value => value.trim().toLowerCase() === 'respond-async')) {
+      return work({ caller: 'admin' })
+    }
+    return deps.previews.submit(owner, entityType, work).then(receipt => Response.json(receipt, {
+      status: 202,
+      headers: { 'cache-control': 'private, no-store', 'preference-applied': 'respond-async' },
+    }))
+  }
+
+  return new Elysia({ prefix: '/admin/translate', tags: ['Admin / Translation'] })
     .use(requireAdmin2({ sessions: deps.sessions, admin2: deps.admin2 }))
 
-    .post('/field', async ({ body, user, admin2 }) => {
+    .get('/requests/:requestId', ({ params, user, admin2, set }) => {
+      set.headers['cache-control'] = 'private, no-store'
+      return deps.previews.status(user.id, params.requestId, type => assertCanEnqueue(user.role, admin2, type))
+    }, {
+      params: t.Object({ requestId: t.String({ format: 'uuid' }) }),
+      detail: { summary: 'Read a translation preview submitted by the current administrator' },
+    })
+
+    .post('/field', ({ request, body, user, admin2 }) => {
       assertCanEnqueue(user.role, admin2, body.entityType)
-      return deps.translation.previewField(body)
+      return preview(request, user.id, body.entityType, call => deps.translation.previewField(body, call))
     }, {
       body: t.Object({
         entityType: EntityTypeSchema,
@@ -91,7 +112,9 @@ export const adminTranslateRoutes = (deps: AdminTranslateRoutesDeps) =>
     // ── پیشنهاد ترجمه — فرم را پر می‌کند؛ هیچ نوشتنی در DB نیست ──
     .post(
       '/preview',
-      async ({ body }) => ({ translations: await deps.translation.preview(body.texts) }),
+      ({ request, body, user }) => preview(request, user.id, undefined, async call => ({
+        translations: await deps.translation.preview(body.texts, call),
+      })),
       {
         body: t.Object({
           // Individual fields and legacy Markdown drafts; service also caps the total text payload.
@@ -108,9 +131,9 @@ export const adminTranslateRoutes = (deps: AdminTranslateRoutesDeps) =>
 
     .post(
       '/block-field',
-      async ({ body, user, admin2 }) => {
+      ({ request, body, user, admin2 }) => {
         if (body.entityType) assertCanEnqueue(user.role, admin2, body.entityType)
-        return deps.translation.previewBlockField(body)
+        return preview(request, user.id, body.entityType, call => deps.translation.previewBlockField(body, call))
       },
       {
         body: t.Object({
@@ -128,7 +151,9 @@ export const adminTranslateRoutes = (deps: AdminTranslateRoutesDeps) =>
 
     .post(
       '/blocks',
-      async ({ body }) => ({ blocksAr: await deps.translation.previewBlocks(body) }),
+      ({ request, body, user }) => preview(request, user.id, undefined, async call => ({
+        blocksAr: await deps.translation.previewBlocks(body, call),
+      })),
       {
         body: t.Object({
           blocks: blocksDocSchema,
@@ -183,3 +208,4 @@ export const adminTranslateRoutes = (deps: AdminTranslateRoutesDeps) =>
         detail: { summary: 'jobهای اخیر صف ترجمه' },
       },
     )
+}

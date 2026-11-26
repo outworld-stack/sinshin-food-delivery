@@ -11,15 +11,20 @@ import { AppError } from '../src/domain/shared/errors'
 import { Database } from '../src/infra/db/client'
 import { articles, articleCategories, translationJobs } from '../src/infra/db/schema'
 import { adminTranslateRoutes } from '../src/http/routes/admin-translate.routes'
+import { PreviewRequests } from '../src/domain/translation/preview-requests'
 import type { AppConfig } from '../src/infra/config/env'
 import type { MenuService } from '../src/domain/menu/menu.service'
-import type { RedisService } from '../src/infra/redis/redis'
+import { RedisService } from '../src/infra/redis/redis'
 import type { SessionService } from '../src/domain/auth/session.service'
 import type { Admin2Service } from '../src/domain/admin2/admin2.service'
 
 const local = new URL(process.env.ARTICLES_TEST_DATABASE_URL ?? process.env.DATABASE_URL ?? 'postgres://sinshin:sinshin_local@127.0.0.1:5432/sinshin')
 assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(local.hostname), 'Translation tests require local PostgreSQL')
 const scratch = `sinshin_block_translations_${process.pid}_${crypto.randomUUID().replaceAll('-', '')}`
+const redisUrl = new URL(process.env.REDIS_URL ?? 'redis://127.0.0.1:6379')
+assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(redisUrl.hostname), 'Translation tests require local Redis')
+const admission = new RedisService(redisUrl.toString())
+const translatorUrl = `http://${crypto.randomUUID()}.article-translator.test`
 const adminUrl = new URL(local)
 adminUrl.pathname = '/postgres'
 const testUrl = new URL(local)
@@ -42,7 +47,7 @@ let prefix = 'عربي '
 let rejectText: string | undefined
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = String(input)
-  assert.ok(url.startsWith('http://article-translator.test/'), `Unexpected network request: ${url}`)
+  assert.ok(url.startsWith(`${translatorUrl}/`), 'No live translator requests')
   if (url.endsWith('/health')) return Response.json({ ready: true, model: 'regression-mock' })
   assert.ok(url.endsWith('/translate'))
   const body = JSON.parse(String(init?.body)) as { texts: string[]; source: string; target: string }
@@ -100,7 +105,7 @@ try {
   } as unknown as RedisService
   articleService = new ArticleService({ db, redis })
   const service = articleService
-  const translator = new TranslationService({ db, articles: service, menu: { bustCache: async () => {} } as unknown as MenuService, config: { translatorUrl: 'http://article-translator.test' } as AppConfig })
+  const translator = new TranslationService({ db, redis: admission, articles: service, menu: { bustCache: async () => {} } as unknown as MenuService, config: { translatorUrl } as AppConfig })
   const [category] = await db.insert(articleCategories).values({ name: 'مقالات', nameAr: 'مقالات', slug: 'translation-test' }).returning()
   assert.ok(category)
   const input = { title: 'عنوان مقاله', excerpt: 'خلاصه مقاله', content: 'متن مقاله', categoryId: category.id, blocks: source }
@@ -138,7 +143,7 @@ try {
   check(true, 'invalid documents and missing selected IDs fail with validation errors')
   const sessions = { authenticate: async () => ({ user: { id: crypto.randomUUID(), role: 'admin' }, ctx: {} }) } as unknown as SessionService
   const admin2 = { permissionsOf: async () => ({ articlesRead: true, articlesWrite: true }) } as unknown as Admin2Service
-  const app = new Elysia().use(adminTranslateRoutes({ sessions, admin2, translation: translator })).compile()
+  const app = new Elysia().use(adminTranslateRoutes({ sessions, admin2, translation: translator, previews: new PreviewRequests(admission) })).compile()
   const response = await app.handle(new Request('http://localhost/admin/translate/blocks', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer admin' }, body: JSON.stringify({ blocks: source, blocksAr: manual, blockId: 'location-one' }) }))
   const body = await response.json() as { blocksAr: ArticleBlocksDoc }
   check(response.status === 200 && text(body.blocksAr, 'location-one', ['title']) === 'عربي عنوان شعبه اول' && (await service.adminDetail(id))!.blocksAr === null, 'admin HTTP preview returns reviewable Arabic documents without saving them')
@@ -344,7 +349,7 @@ try {
   assert.ok(rejectedId)
   await translator.enqueue('article', rejectedId)
   rejectText = 'متن پاراگراف'
-  check(await translator.processNext() === 'failed', 'translator failure leaves work eligible for retry')
+  check(await translator.processNext() === 'failed', 'explicit validation rejection fails the job after preserving unaffected fields')
   const rejectedArticle = (await service.adminDetail(rejectedId))!
   const rejectedPublic = (await service.byId(rejectedId, 'ar'))!
   const failedBlockState = rejectedArticle.blocksAr?.translation?.fields.find(field => field.blockId === 'paragraph')
@@ -356,9 +361,12 @@ try {
     && text(rejectedPublic.blocks!, 'hero', ['title']) === `${prefix}عنوان هیرو`
     && rejectedPublic.blocks?.blocks.length === source.blocks.length,
     'one failed block field falls back to Persian while unrelated completed translations remain available')
-  await db.update(translationJobs).set({ nextAttemptAt: new Date() }).where(eq(translationJobs.entityId, rejectedId))
+  const [rejectedJob] = await db.select().from(translationJobs).where(eq(translationJobs.entityId, rejectedId))
+  assert.equal(rejectedJob?.status, 'failed')
+  assert.equal(await translator.processNext(), 'empty', 'validation failures do not automatically replay unchanged requests')
+  assert.equal((await translator.enqueue('article', rejectedId)).queued, true)
   const beforeBlockRetry = payloads.length
-  check(await translator.processNext() === 'done', 'a single failed block field is retryable')
+  check(await translator.processNext() === 'done', 'an explicitly requeued article recovers its single failed block field')
   assert.deepEqual(payloads.slice(beforeBlockRetry), [['متن پاراگراف']])
   check(text((await service.adminDetail(rejectedId))!.blocksAr!, 'paragraph', ['text']) === `${prefix}متن پاراگراف`,
     'block retry fills only the failed field without retranslating any completed siblings')
@@ -425,6 +433,7 @@ try {
   console.log(`\n${checks} Article block translation integration checks passed.`)
 } finally {
   globalThis.fetch = originalFetch
+  await admission.close()
   await articleService?.close()
   await database?.close()
   if (created) await boot.unsafe(`drop database "${scratch}" with (force)`)
