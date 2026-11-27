@@ -29,6 +29,7 @@ import { sendOtp, verifyOtp, type OtpKeys } from '#/domain/shared/otp-core'
 import { asCourierId } from '#/domain/shared/brand'
 import { requireOrder } from '#/domain/order/order-lookup'
 import { startCourierTrip } from '#/domain/courier/courier-trip'
+import { activeCourierExists } from '#/domain/courier/courier-availability'
 
 const COURIER_TOKEN_TTL_SECONDS = 10_800 // ۳ ساعت — stage-84: QR روی فاکتور تا ۳ ساعت قابل اسکن است
 const LOCATION_THROTTLE_MS = 3000 // حداکثر یک آپدیت در ۳ ثانیه
@@ -144,7 +145,12 @@ export class CourierService {
   async courierIdFromToken(token: string): Promise<string | null> {
     if (!token || token.length > 64) return null
     const v = await this.deps.redis.getJson<{ courierId: string; phone: string }>(K.token(token))
-    return v?.courierId ?? null
+    if (!v?.courierId) return null
+    const courier = await this.deps.db.query.couriers.findFirst({
+      columns: { id: true },
+      where: and(eq(couriers.id, asCourierId(v.courierId)), eq(couriers.isActive, true)),
+    })
+    return courier?.id ?? null
   }
 
   // ── اسکن QR — رسیدن پیک → ON_THE_WAY ──
@@ -287,6 +293,7 @@ export class CourierService {
           eq(orders.deliveryType, 'DELIVERY'),
           eq(orders.courierSecurityEnabled, row.courierSecurityEnabled),
           row.courierId ? eq(orders.courierId, row.courierId) : isNull(orders.courierId),
+          row.courierSecurityEnabled ? activeCourierExists(orders.courierId) : undefined,
         ))
         .returning()
       if (scanned?.courierId) await startCourierTrip(tx, scanned.courierId, now)
@@ -353,6 +360,7 @@ export class CourierService {
         eq(orders.status, 'ON_THE_WAY'),
         eq(orders.trackingEnabled, true),
         eq(orders.courierId, asCourierId(courierId)),
+        activeCourierExists(orders.courierId),
       ))
       .returning({ id: orders.id })
     if (!updated) return { success: false, message: 'وضعیت یا پیک سفارش تغییر کرده است', stopTracking: true }
@@ -461,6 +469,7 @@ export class CourierService {
     return {
       couriers: pageRows.map((courier) => ({
         id: courier.id, name: courier.name, phone: courier.phone, createdAt: courier.createdAt,
+        isActive: courier.isActive,
         trips: byCourier.get(courier.id) ?? [],
         totalTrips: totals.get(courier.id)?.totalTrips ?? 0,
         totalDeliveries: totals.get(courier.id)?.totalDeliveries ?? 0,
@@ -473,10 +482,19 @@ export class CourierService {
   async addCourier(input: { name: string; phone: string }): Promise<{ success: boolean; message?: string }> {
     const name = input.name.trim()
     if (!name) throw Err.validation('نام پیک را وارد کنید.')
-    const [created] = await this.deps.db.insert(couriers).values({ ...input, name })
+    const [created] = await this.deps.db.insert(couriers).values({ phone: input.phone, name })
       .onConflictDoNothing({ target: couriers.phone }).returning({ id: couriers.id })
     if (!created) return { success: false, message: 'پیکی با این شماره از قبل موجود است' }
     return { success: true }
+  }
+
+  async setActive(courierId: string, isActive: boolean) {
+    const [courier] = await this.deps.db.update(couriers)
+      .set({ isActive })
+      .where(eq(couriers.id, asCourierId(courierId)))
+      .returning({ isActive: couriers.isActive })
+    if (!courier) throw Err.notFound('پیک پیدا نشد.')
+    return { success: true, isActive: courier.isActive }
   }
 
   // ── سفرها (گزارش پنل) ──

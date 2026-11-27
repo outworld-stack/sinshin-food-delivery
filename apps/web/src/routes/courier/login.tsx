@@ -9,13 +9,16 @@ import { setCourierToken } from '#/utils/courierSession'
 import { isValidIranPhone, sanitizePhone } from '#/utils/phone'
 
 export const Route = createFileRoute('/courier/login')({
-  validateSearch: z.object({ orderId: z.string().regex(/^ord-[a-z0-9]{8}$/).optional().catch(undefined) }),
+  validateSearch: z.object({
+    orderId: z.string().regex(/^ord-[a-z0-9]{8}$/).optional().catch(undefined),
+    courier: z.string().optional(),
+  }),
   component: CourierLoginPage,
 })
 
 function CourierLoginPage() {
   const navigate = useNavigate()
-  const { orderId } = Route.useSearch()
+  const { orderId, courier } = Route.useSearch()
   const showToast = useToastStore((s) => s.showToast)
   const [step, setStep] = useState<'phone' | 'otp'>('phone')
   const [phone, setPhone] = useState('')
@@ -53,9 +56,9 @@ function CourierLoginPage() {
     setLoading(true)
     try {
       const res = await verifyCourierOtp({ phone, code })
-      setCourierToken(res.token)
+      setCourierToken(res.token, orderId)
       showToast('احراز هویت موفق')
-      if (orderId) await navigate({ to: '/courier/scan/$orderId', params: { orderId }, replace: true })
+      if (orderId) await navigate({ to: '/courier/scan/$orderId', params: { orderId }, search: { courier }, replace: true })
       else await navigate({ to: '/courier', replace: true })
     } catch (e) {
       showToast(e instanceof Error ? e.message : 'خطا', 'error')
@@ -69,6 +72,11 @@ function CourierLoginPage() {
     <div className="min-h-screen flex items-center justify-center p-4">
       <div className="bg-white dark:bg-[#2a1015] p-8 rounded-2xl shadow-xl w-full max-w-md space-y-4">
         <h1 className="font-MorabbaBold text-2xl text-center">ورود پیک</h1>
+        {orderId && (
+          <p className="text-sm text-center">
+            پس از تأیید کد، اسکن سفارش <bdi>{orderId}</bdi> ادامه می‌یابد.
+          </p>
+        )}
         {step === 'phone' ? (
           <>
             <input

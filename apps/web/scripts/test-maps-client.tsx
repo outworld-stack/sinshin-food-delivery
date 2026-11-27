@@ -386,18 +386,23 @@ unmount(checkoutAddress)
 let scanTracking: { onPosition(point: { lat: number; lng: number }): void; onStopped(): void }
 let scanWatchStops = 0
 mock.module('@tanstack/react-router', () => ({
-        createFileRoute: () => (options: any) => ({ ...options, useParams: () => ({ orderId: 'order-scan' }) }),
+        createFileRoute: () => (options: any) => ({ ...options, useParams: () => ({ orderId: 'order-scan' }), useSearch: () => ({}) }),
         Link: () => null,
+        redirect: (options: unknown) => options,
 }))
 let scanRouteData = {
         origin: { lat: 37, lng: 49 }, destination: { lat: 38, lng: 50 } as { lat: number; lng: number } | null,
         polyline: null, address: 'Entrance B, floor 2', distanceMeters: 3210,
 }
-mock.module('#/server/courier', () => ({ courierScan: async () => ({
+mock.module('#/server/courier', () => ({ checkCourierSession: async () => ({ active: true }), courierScan: async () => ({
         success: true, trackingEnabled: true,
         route: scanRouteData,
 }) }))
-mock.module('#/utils/courierSession', () => ({ getCourierToken: () => 'courier-session' }))
+mock.module('#/utils/courierSession', () => ({
+        getCourierToken: () => 'courier-session',
+        clearCourierToken: () => {},
+        consumePendingCourierScan: () => false,
+}))
 mock.module('#/utils/courierTracking', () => ({ startCourierTracking: (callbacks: typeof scanTracking) => {
         scanTracking = callbacks
         return () => { scanWatchStops++ }

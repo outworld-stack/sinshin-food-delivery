@@ -22,7 +22,7 @@ import { CouriersPageSkeleton } from '#/components/LoadingSkeletons'
 const CouriersPage = memo(function CouriersPage() {
 
   const page = useCouriersPage()
-  const { permissions } = usePermissions()
+  const { permissions, isMainAdmin } = usePermissions()
   const [isAddCourierOpen, setIsAddCourierOpen] = useState(false)
 
   const handleOpenAdd = useCallback(() => setIsAddCourierOpen(true), [])
@@ -93,7 +93,7 @@ const CouriersPage = memo(function CouriersPage() {
       <div id="couriers-list-area" className="bg-white dark:bg-[#2a1015] p-4 sm:p-6 rounded-2xl border border-gray-200 dark:border-[#3a151c] shadow-sm space-y-4">
         {(page.data?.couriers ?? []).length > 0 ? (
           (page.data?.couriers ?? []).map((courier) => (
-            <CourierCard key={courier.id} courier={courier} />
+            <CourierCard key={courier.id} courier={courier} canChangeActivation={isMainAdmin} />
           ))
         ) : (
           <div className="text-center py-16 text-gray-400 dark:text-gray-500 font-DanaMedium">

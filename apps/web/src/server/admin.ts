@@ -278,6 +278,14 @@ export async function addCourier(input: {
 	)
 }
 
+export async function setCourierActivation(id: string, isActive: boolean) {
+	return authJson<{ success: true; isActive: boolean }>(
+		`/admin/couriers/${encodeURIComponent(id)}/activation`,
+		'PATCH',
+		{ isActive },
+	)
+}
+
 export async function getAdminCourierDetailsForRole(input: {
 	data: { id: string; adminId?: string }
 }): Promise<CourierDetailDto> {

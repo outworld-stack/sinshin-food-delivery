@@ -225,7 +225,7 @@ export const buildApp = (deps: AppDeps) => {
     .use(admin2Routes({ sessions: deps.sessions, admin2: deps.admin2, settings: deps.settings }))
     .use(liveRoutes({ sessions: deps.sessions, admin2: deps.admin2, live: deps.live, orders: deps.orders }))
     .use(printRoutes({ sessions: deps.sessions, admin2: deps.admin2, print: deps.print, audit: deps.audit }))
-    .use(courierRoutes({ sessions: deps.sessions, admin2: deps.admin2, couriers: deps.couriers, redis: deps.redis }))
+    .use(courierRoutes({ sessions: deps.sessions, admin2: deps.admin2, couriers: deps.couriers, redis: deps.redis, hub: deps.sseHub }))
     .use(reviewRoutes({ sessions: deps.sessions, admin2: deps.admin2, reviews: deps.reviews }))
     .use(
       couponRoutes({

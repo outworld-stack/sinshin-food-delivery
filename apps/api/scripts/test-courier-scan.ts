@@ -15,8 +15,10 @@ let loseUpdate = false
 let cancelUpdate = false
 let neverUpdate = false
 let authorizedCourier: string | null = 'assigned'
+let activeCourier = true
 const service = new CourierService({
   db: {
+    query: { couriers: { findFirst: async () => activeCourier ? { id: authorizedCourier } : undefined } },
     transaction: async (work: (tx: unknown) => unknown) => work((service as any).deps.db),
     select: () => ({ from: () => ({ where: async () => [row] }) }),
     update: () => ({ set: (change: Partial<OrderRow>) => ({ where: () => ({ returning: async () => {
@@ -50,10 +52,16 @@ row.courierArrivedAt = null
 assert.equal((await service.scanArrival('ord-scantest', null)).success, false)
 row.courierArrivedAt = new Date()
 row.courierSecurityEnabled = true
-assert.equal((await service.scanArrival('ord-scantest', null)).success, false)
+const denied = await service.scanArrival('ord-scantest', null)
+assert.equal(denied.success, false)
+authorizedCourier = null
+assert.deepEqual(await service.scanArrival('ord-scantest', 'expired-token'), denied)
 authorizedCourier = 'other'
-assert.equal((await service.scanArrival('ord-scantest', 'token')).success, false)
+assert.deepEqual(await service.scanArrival('ord-scantest', 'token'), denied)
 authorizedCourier = 'assigned'
+activeCourier = false
+assert.deepEqual(await service.scanArrival('ord-scantest', 'token'), denied)
+activeCourier = true
 assert.equal((await service.scanArrival('ord-scantest', 'token')).success, true)
 
 row.status = 'CONFIRMED'; loseUpdate = true

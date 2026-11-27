@@ -1336,6 +1336,7 @@ export interface CourierListRowDto {
   id: string
   name: string
   phone: string
+  isActive: boolean
   createdAt: Date
   trips: CourierTripDto[]
   /** Complete totals for the selected range; trips contains recent previews. */

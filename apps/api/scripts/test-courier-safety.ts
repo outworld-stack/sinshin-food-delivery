@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
 import { SQL } from 'bun'
+import { Elysia } from 'elysia'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/bun-sql/migrator'
 import { Database } from '../src/infra/db/client'
 import { CourierService } from '../src/domain/courier/courier.service'
 import { LiveService } from '../src/domain/live/live.service'
+import { AppError } from '../src/domain/shared/errors'
+import { courierRoutes } from '../src/http/routes/courier.routes'
 import { courierDeliveries, courierTrips, couriers, orders, users } from '../src/infra/db/schema'
 
 const source = new URL(process.env.DATABASE_URL ?? 'postgres://sinshin:sinshin_local@127.0.0.1:55432/sinshin')
@@ -28,13 +31,25 @@ try {
   const [assigned, replacement] = await db.insert(couriers).values([{ name: 'Courier A', phone: '09153333333' }, { name: 'Courier B', phone: '09154444444' }]).returning()
   let tokenHook = async () => {}
   let throttleHook = async (): Promise<boolean | null> => true
-  const service = new CourierService({
-    db, config: {} as never, sms: {} as never,
-    redis: {
-      getJson: async (key: string) => { await tokenHook(); return { courierId: key.endsWith('other') ? replacement!.id : assigned!.id } },
-      setNx: () => throttleHook(),
-    } as never,
-  })
+  const tokens = new Map([
+    ['courier:tok:assigned', { courierId: assigned!.id }],
+    ['courier:tok:other', { courierId: replacement!.id }],
+  ])
+  const redis = {
+    getJson: async (key: string) => { await tokenHook(); return tokens.get(key) ?? null },
+    setNx: () => throttleHook(),
+    issueOtp: async () => ['ok', 0],
+    consumeOtp: async () => ['ok', 0, 0],
+    set: async (key: string, value: string, options: { ex: number }) => {
+      assert.equal(options.ex, 10_800, 'courier token lifetime stays three hours')
+      tokens.set(key, JSON.parse(value))
+      return 'OK'
+    },
+    incr: async () => 1,
+    expire: async () => true,
+  }
+  const courierDeps = { db, config: {} as never, sms: { sendCourierOtp: async () => true } as never, redis: redis as never }
+  const service = new CourierService(courierDeps)
   const live = new LiveService({
     db, config: {} as never, hub: { publish: () => {} } as never,
     admin2: { log: async () => {}, touchActivity: async () => {} } as never,
@@ -90,9 +105,11 @@ try {
   assert.equal((await live.confirmOrder(owner!.id, 'admin', (await makeOrder({ status: 'PAID', courierId: null })).displayId, { securityEnabled: true })).success, false)
 
   const reassignEntered = gate(); const reassignRelease = gate()
+  let afterEligibilityRead = async () => { reassignEntered.release(); await reassignRelease.promise }
   const query = { ...db.query, couriers: { ...db.query.couriers, findFirst: async (...args: Parameters<typeof db.query.couriers.findFirst>) => {
-    reassignEntered.release(); await reassignRelease.promise
-    return db.query.couriers.findFirst(...args)
+    const courier = await db.query.couriers.findFirst(...args)
+    await afterEligibilityRead()
+    return courier
   } } }
   const racingLive = new LiveService({
     db: new Proxy(db, { get: (target, key) => key === 'query' ? query : Reflect.get(target, key) }),
@@ -105,6 +122,25 @@ try {
   assert.equal((await service.scanArrival(racingOrder.displayId, 'assigned')).success, true)
   reassignRelease.release()
   assert.equal((await reassignPending).success, false, 'stale reassignment cannot replace a dispatched courier')
+
+  const bothRead = gate(); const resumeAssignments = gate()
+  let reads = 0
+  afterEligibilityRead = async () => {
+    if (++reads === 2) bothRead.release()
+    await resumeAssignments.promise
+  }
+  const pendingOrder = await makeOrder({ status: 'PAID', confirmedBy: null, courierId: null })
+  const toReassign = await makeOrder()
+  const confirm = racingLive.confirmOrder(owner!.id, 'admin', pendingOrder.displayId, { courierId: replacement!.id })
+  const reassign = racingLive.reassignCourier(owner!.id, 'admin', toReassign.displayId, replacement!.id)
+  await bothRead.promise
+  await service.setActive(replacement!.id, false)
+  resumeAssignments.release()
+  assert.equal((await confirm).success, false, 'confirmation rechecks active status at the write')
+  assert.equal((await reassign).success, false, 'reassignment rechecks active status at the write')
+  assert.deepEqual(await db.query.orders.findFirst({ where: eq(orders.id, pendingOrder.id) }), pendingOrder)
+  assert.deepEqual(await db.query.orders.findFirst({ where: eq(orders.id, toReassign.id) }), toReassign)
+  await service.setActive(replacement!.id, true)
 
   const historical = new Date('2020-01-01T00:00:00Z')
   const [trip] = await db.insert(courierTrips).values({ courierId: replacement!.id, startedAt: historical, completedAt: historical }).returning()
@@ -132,9 +168,95 @@ try {
     redis: { consumeOtp: async () => ['ok', 0, 0], set: async () => null } as never,
   })
   await assert.rejects(failedSession.verifyOtp(assigned!.phone, '123456'), { code: 'SERVICE_UNAVAILABLE' }, 'failed token storage cannot report login success')
-  await db.update(couriers).set({ isActive: false }).where(eq(couriers.id, assigned!.id))
-  await assert.rejects(failedSession.verifyOtp(assigned!.phone, '123456'), { code: 'NOT_FOUND' }, 'inactive couriers cannot log in')
-  console.log('Courier safety passed: concurrent dispatch/trips, GPS ownership and completion, reassignment race, historical totals, scoped reports, public links and duplicate registration.')
+
+  const events: unknown[] = []
+  const api = new Elysia().onError(({ error, set }) => {
+    if (error instanceof AppError) { set.status = error.status; return error.toJSON() }
+  }).use(courierRoutes({
+    sessions: { authenticate: async (role: string) => ({ user: { id: owner!.id, role }, ctx: {} }) } as never,
+    admin2: { permissionsOf: async () => ({ couriersRead: true, couriersWrite: true }) } as never,
+    hub: { publish: (channel: string, payload: unknown) => events.push({ channel, payload }) } as never,
+    couriers: service, redis: redis as never,
+  }))
+  const call = (path: string, method: string, body: unknown, role?: string) =>
+    api.handle(new Request(`http://localhost${path}`, {
+      method, headers: { 'content-type': 'application/json', ...(role ? { authorization: `Bearer ${role}` } : {}) },
+      body: JSON.stringify(body),
+    }))
+  const activate = (isActive: boolean, role: string) =>
+    call(`/admin/couriers/${replacement!.id}/activation`, 'PATCH', { isActive }, role)
+  const sessionStatus = async (courierToken: string) => {
+    const response = await call('/courier/session', 'POST', { courierToken })
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+  const phone = replacement!.phone
+  const login = async () => {
+    const code = (await service.requestOtp(phone)).devCode
+    assert(code)
+    const session = await service.verifyOtp(phone, code)
+    assert.equal(session.courierId, replacement!.id)
+    return session.token
+  }
+  const issuedToken = await login()
+  assert.deepEqual(await sessionStatus(issuedToken), { active: true })
+  assert.deepEqual(await sessionStatus(replacement!.id), { active: false }, 'courier ID alone cannot authenticate')
+  const tracking = await makeOrder({ courierId: replacement!.id })
+  const awaitingScan = await makeOrder({ courierId: replacement!.id })
+  assert.equal((await service.scanArrival(tracking.displayId, issuedToken)).success, true)
+  assert.equal((await service.updateLocation(issuedToken, tracking.displayId, 37, 49)).accepted, true)
+  const pendingCode = (await service.requestOtp(phone)).devCode!
+  const assignedOrders = () => db.select().from(orders).where(eq(orders.courierId, replacement!.id)).orderBy(orders.id)
+  const ordersAtActivation = await assignedOrders()
+  const tripsAtActivation = (await service.courierDetail(replacement!.id)).trips
+
+  const dispatchEntered = gate(); const dispatchRelease = gate()
+  const delayedDispatch = new CourierService({
+    ...courierDeps,
+    db: new Proxy(db, { get: (target, key) => {
+      if (key !== 'transaction') return Reflect.get(target, key)
+      return async (work: Parameters<typeof db.transaction>[0]) => {
+        dispatchEntered.release()
+        await dispatchRelease.promise
+        return db.transaction(work)
+      }
+    } }),
+  })
+  const dispatch = delayedDispatch.scanArrival(awaitingScan.displayId, issuedToken)
+  const gpsEntered = gate(); const gpsRelease = gate()
+  throttleHook = async () => { gpsEntered.release(); await gpsRelease.promise; return true }
+  const gps = service.updateLocation(issuedToken, tracking.displayId, 38, 50)
+  await Promise.all([dispatchEntered.promise, gpsEntered.promise])
+  assert.equal((await activate(false, 'admin2')).status, 403, 'couriersWrite cannot deactivate')
+  assert.deepEqual(await sessionStatus(issuedToken), { active: true })
+  assert.equal(events.length, 0, 'denied write emits no availability change')
+  const disabled = await activate(false, 'admin')
+  assert.equal(disabled.status, 200)
+  assert.deepEqual(await disabled.json(), { success: true, isActive: false })
+  dispatchRelease.release()
+  gpsRelease.release()
+  assert.equal((await dispatch).success, false, 'deactivation between token resolution and dispatch wins')
+  assert.equal((await gps).stopTracking, true, 'deactivation between token resolution and location write wins')
+  throttleHook = async () => true
+  assert.deepEqual(await sessionStatus(issuedToken), { active: false })
+  await assert.rejects(service.requestOtp(phone), { code: 'NOT_FOUND' })
+  await assert.rejects(service.verifyOtp(phone, pendingCode), { code: 'NOT_FOUND' })
+  assert.equal((await service.scanArrival(awaitingScan.displayId, issuedToken)).success, false)
+  assert.equal((await service.scanArrival(tracking.displayId, issuedToken)).success, false, 'secure rescans also check activation')
+  await assert.rejects(service.updateLocation(issuedToken, tracking.displayId, 38, 50), { code: 'UNAUTHORIZED' })
+  assert.deepEqual(await assignedOrders(), ordersAtActivation)
+  assert.deepEqual((await service.courierDetail(replacement!.id)).trips, tripsAtActivation, 'history survives deactivation')
+  assert.equal((await service.listCouriersPage({ page: 1, limit: 10, search: phone })).couriers[0]?.isActive, false)
+  assert.equal((await activate(true, 'admin2')).status, 403, 'couriersWrite cannot reactivate')
+  const enabled = await activate(true, 'admin')
+  assert.equal(enabled.status, 200)
+  assert.deepEqual(await enabled.json(), { success: true, isActive: true })
+  assert.deepEqual(await assignedOrders(), ordersAtActivation)
+  assert.deepEqual((await service.courierDetail(replacement!.id)).trips, tripsAtActivation)
+  assert.equal((await service.listCouriersPage({ page: 1, limit: 10, search: phone })).couriers[0]?.isActive, true)
+  assert.deepEqual(events, Array(2).fill({ channel: 'orders:new', payload: { event: 'courier-availability-changed', data: {} } }))
+  assert.equal((await service.scanArrival(awaitingScan.displayId, await login())).success, true, 'reactivated courier can authenticate and dispatch')
+  console.log('Courier safety passed: dispatch/trip and GPS races, historical reports, owner-only activation, OTP/session eligibility, scan and GPS denial after deactivation, and reactivation.')
 } finally {
   await database?.close()
   await admin.unsafe(`drop database if exists "${scratch}" with (force)`)

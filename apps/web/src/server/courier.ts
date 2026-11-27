@@ -23,6 +23,10 @@ export async function verifyCourierOtp(input: {
         })
 }
 
+export function checkCourierSession(courierToken: string): Promise<{ active: boolean }> {
+        return postJson('/courier/session', { courierToken })
+}
+
 // ─── اسکن QR ───
 
 /** stage-84 — مسیرِ نمایشی بعد از اسکن (رستوران → مقصد مشتری) */

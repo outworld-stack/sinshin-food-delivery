@@ -37,7 +37,7 @@ try {
     SUPER_ADMIN_PHONES: '09150001000' })
   const settingsWrites: unknown[] = []
   const settings = {
-    set: async (...args: unknown[]) => { settingsWrites.push(args) },
+    setTemporaryCloseContent: async (content: unknown) => { settingsWrites.push(content) },
     setBusy: async (busy: boolean) => { settingsWrites.push(busy) },
   } as never
   const events: Array<{ event: string; data: unknown }> = []

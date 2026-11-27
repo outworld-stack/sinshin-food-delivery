@@ -5,6 +5,8 @@ import type { SessionService } from '#/domain/auth/session.service'
 import type { Admin2Service } from '#/domain/admin2/admin2.service'
 import type { CourierService } from '#/domain/courier/courier.service'
 import type { RedisService } from '#/infra/redis/redis'
+import type { SseHub } from '#/infra/realtime/sse-hub'
+import { requireAdmin } from '#/http/hooks/require-auth'
 import { requireAdmin2Permission } from '#/http/hooks/require-admin2'
 import { ipRateLimit } from '#/http/hooks/ip-rate-limit'
 import { UUID_PATTERN } from '#/domain/shared/ids'
@@ -15,6 +17,7 @@ export interface CourierRoutesDeps {
   sessions: SessionService
   admin2: Admin2Service
   couriers: CourierService
+  hub: SseHub
   redis: RedisService // ← phase-1: محدودیت نرخ روت‌های عمومی پیک
 }
 
@@ -59,6 +62,18 @@ export const courierRoutes = (deps: CourierRoutesDeps) => {
           windowSeconds: 60,
         }),
         detail: { summary: 'Verify courier OTP → 3-hour courier token (stage-84)' },
+      },
+    )
+
+    .post(
+      '/session',
+      async ({ body }) => ({ active: Boolean(await deps.couriers.courierIdFromToken(body.courierToken)) }),
+      {
+        body: t.Object({ courierToken: t.String({ minLength: 1, maxLength: 64 }) }),
+        beforeHandle: ipRateLimit({
+          redis: deps.redis, scope: 'courier-session', limit: 60, windowSeconds: 60,
+        }),
+        detail: { summary: 'Check the courier session without disclosing order information' },
       },
     )
 
@@ -175,5 +190,21 @@ export const courierRoutes = (deps: CourierRoutesDeps) => {
       },
     )
 
-  return new Elysia().use(publicCourier).use(adminCourierRead).use(adminCourierWrite)
+  const adminCourierActivation = new Elysia({ prefix: '/admin/couriers', tags: ['Admin / Couriers'] })
+    .use(requireAdmin(deps.sessions))
+    .patch(
+      '/:id/activation',
+      async ({ params, body }) => {
+        const result = await deps.couriers.setActive(params.id, body.isActive)
+        deps.hub.publish('orders:new', { event: 'courier-availability-changed', data: {} })
+        return result
+      },
+      {
+        params: t.Object({ id: t.String({ pattern: UUID_PATTERN }) }),
+        body: t.Object({ isActive: t.Boolean() }),
+        detail: { summary: 'Set courier activation (main admin)' },
+      },
+    )
+
+  return new Elysia().use(publicCourier).use(adminCourierRead).use(adminCourierWrite).use(adminCourierActivation)
 }

@@ -260,9 +260,6 @@ try {
   }
   passed('checkout rechecks prepared route endpoints and address ownership before charging')
 
-  // Keep the existing courier/refund assertions isolated from checkout fixtures.
-  await db.delete(orders).where(eq(orders.userId, buyer!.id))
-  await db.delete(orders).where(eq(orders.userId, other!.id))
   passed('preview and checkout agree for road and fallback prices, no-route orders fail, and pickup bypasses Neshan')
   const [courier] = await db.insert(couriers).values({ name: 'Courier', phone: '09153333333' }).returning()
   const service = new OrderService({ db } as ConstructorParameters<typeof OrderService>[0])

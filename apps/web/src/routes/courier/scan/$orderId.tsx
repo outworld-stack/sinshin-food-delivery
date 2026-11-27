@@ -1,7 +1,7 @@
 // src/routes/courier/scan/$orderId.tsx
 // صفحه‌ی اسکن پیک — QR را باز می‌کند، شروع تحویل می‌زند، صفحه باز می‌ماند
 // و موقعیت گوشی را پیوسته برای مشتری می‌فرستد (طرح پرسش ۵)
-import { createFileRoute, Link } from '@tanstack/react-router'
+import { createFileRoute, Link, redirect } from '@tanstack/react-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Bicycle, Check, Pin, Play, X } from 'reicon-react'
 import { z } from 'zod'
@@ -9,17 +9,26 @@ import { ArticleLocationMap } from '#/components/site/articles/ArticleLocationMa
 import { ArticleRouteButton } from '#/components/site/articles/ArticleRouteButton'
 import { useMapPoint } from '#/hooks/shared/useMapPoint'
 import {
+        checkCourierSession,
         type CourierScanRoute,
         courierScan,
 } from '#/server/courier'
 import { useToastStore } from '#/stores/toastStore'
-import { getCourierToken } from '#/utils/courierSession'
+import { clearCourierToken, consumePendingCourierScan, getCourierToken } from '#/utils/courierSession'
 import { startCourierTracking } from '#/utils/courierTracking'
 import { faNum } from '#/utils/format'
 
 export const Route = createFileRoute('/courier/scan/$orderId')({
-        // پیکِ تخصیص‌یافته از پارامتر آدرس می‌آید (QR امنیتی)
+        ssr: ({ search }) => search.status === 'success' && search.value.courier === undefined,
         validateSearch: z.object({ courier: z.string().optional() }),
+        beforeLoad: async ({ params, search }) => {
+                // Printed secure QRs carry a login hint. Only the scan API checks assignment.
+                if (search.courier === undefined) return
+                const token = getCourierToken()
+                if (token && token.length <= 64 && (await checkCourierSession(token)).active) return
+                if (token && getCourierToken() === token) clearCourierToken()
+                throw redirect({ to: '/courier/login', search: { orderId: params.orderId, courier: search.courier }, replace: true })
+        },
         component: CourierScanPage,
 })
 
@@ -27,6 +36,7 @@ type Phase = 'idle' | 'scanning' | 'tracking' | 'ready' | 'error'
 
 function CourierScanPage() {
         const { orderId } = Route.useParams()
+        const { courier } = Route.useSearch()
 
         const showToast = useToastStore((s) => s.showToast)
         const [phase, setPhase] = useState<Phase>('idle')
@@ -115,6 +125,14 @@ function CourierScanPage() {
                         setMessage(err instanceof Error ? err.message : 'خطا')
                 }
         }, [orderId, showToast])
+
+        useEffect(() => {
+                const runId = runIdRef.current
+                // Ignore a discarded mount before consuming the one-time OTP continuation.
+                queueMicrotask(() => {
+                        if (runId === runIdRef.current && consumePendingCourierScan(orderId)) void handleStart()
+                })
+        }, [orderId, handleStart])
 
         // توقف ارسال
         const handleStop = useCallback(() => {
@@ -264,7 +282,7 @@ function CourierScanPage() {
                                                                 {phase === 'tracking' ? 'توقف ارسال موقعیت' : 'بررسی دوباره و ادامه تحویل'}
                                                         </button>
                                                         {phase === 'ready' && (
-                                                                <Link to="/courier/login" search={{ orderId }} className="block text-center text-sm text-primary dark:text-dark-primary hover:underline">
+                                                                <Link to="/courier/login" search={{ orderId, courier }} className="block text-center text-sm text-primary dark:text-dark-primary hover:underline">
                                                                         ورود / احراز هویت پیک
                                                                 </Link>
                                                         )}
@@ -287,7 +305,7 @@ function CourierScanPage() {
                                                         </button>
                                                         <Link
                                                                 to="/courier/login"
-                                                                search={{ orderId }}
+                                                                search={{ orderId, courier }}
                                                                 className="block text-center text-sm text-primary dark:text-dark-primary font-DanaMedium hover:underline"
                                                         >
                                                                 ورود / احراز هویت پیک

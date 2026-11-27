@@ -24,6 +24,7 @@ import type { Admin2Service } from "#/domain/admin2/admin2.service";
 import type { SseHub } from "#/infra/realtime/sse-hub";
 import { asCourierId, asUserId, type CourierId } from "#/domain/shared/brand";
 import { requireOrder } from '#/domain/order/order-lookup'
+import { activeCourierExists } from '#/domain/courier/courier-availability'
 
 
 export interface LiveOrderView {
@@ -293,12 +294,19 @@ export class LiveService {
 					input.notePrintOnInvoice === true,
 				updatedAt: new Date(),
 			})
-			.where(and(eq(orders.id, row.id), eq(orders.status, "PAID"), isNull(orders.confirmedBy)))
+			.where(and(
+				eq(orders.id, row.id),
+				eq(orders.status, "PAID"),
+				isNull(orders.confirmedBy),
+				courierId ? activeCourierExists(courierId) : undefined,
+			))
 			.returning();
 		if (!updated)
 			return {
 				success: false,
-				message: "سفارش هم‌زمان توسط ادمین دیگری تایید شد",
+				message: courierId
+					? "وضعیت سفارش یا پیک تغییر کرده است؛ انتخاب پیک را دوباره بررسی کنید"
+					: "سفارش هم‌زمان توسط ادمین دیگری تایید شد",
 			};
 
 		// آمار + رویداد
@@ -376,9 +384,10 @@ export class LiveService {
 				row.courierId ? eq(orders.courierId, row.courierId) : isNull(orders.courierId),
 				eq(orders.courierSecurityEnabled, row.courierSecurityEnabled),
 				viewerRole === "admin" ? undefined : eq(orders.confirmedBy, adminUserId),
+				newCourierId ? activeCourierExists(asCourierId(newCourierId)) : undefined,
 			))
 			.returning({ id: orders.id });
-		if (!updated) return { success: false, message: "وضعیت سفارش هم‌زمان تغییر کرده است؛ صفحه را تازه کنید" };
+		if (!updated) return { success: false, message: "وضعیت سفارش یا پیک تغییر کرده است؛ انتخاب پیک را دوباره بررسی کنید" };
 		await this.deps.admin2.log(adminUserId, "COURIER_REASSIGN", displayId, {
 			newCourierId,
 		});

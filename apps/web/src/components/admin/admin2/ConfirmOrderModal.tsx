@@ -60,10 +60,15 @@ export const ConfirmOrderModal = memo(function ConfirmOrderModal({
 	}, [])
 
 	// ⬅ NEW: کوئری از فکتوری مرکزی — قبلاً کلید خام ['couriers-assignment'] بود (هم‌hash)
-	const { data: couriers } = useQuery({
+	const courierQuery = useQuery({
 		...couriersAssignmentOptions,
 		enabled: isDelivery,
+		refetchOnMount: 'always',
 	})
+	// A cached option may have been deactivated since the last time this modal was open.
+	const couriers = courierQuery.isSuccess && courierQuery.fetchStatus === 'idle' ? courierQuery.data : []
+	const needsCourierSelection = isDelivery && form.selected !== MISC_OPTION &&
+		!couriers.some((courier) => courier.id === form.selected)
 
 	// سینک انتخاب با پیکِ فعلی سفارش
 	useEffect(() => {
@@ -129,7 +134,7 @@ export const ConfirmOrderModal = memo(function ConfirmOrderModal({
 	})
 
 	const handleConfirm = useCallback(() => {
-		if (confirmMutation.isPending || reassignMutation.isPending) return
+		if (confirmMutation.isPending || reassignMutation.isPending || needsCourierSelection) return
 		if (isReassign) {
 			reassignMutation.mutate({
 				orderId,
@@ -148,7 +153,7 @@ export const ConfirmOrderModal = memo(function ConfirmOrderModal({
 				securityEnabled: isDelivery && form.securityEnabled,
 			})
 		}
-	}, [isReassign, isDelivery, form, orderId, confirmMutation, reassignMutation])
+	}, [isReassign, isDelivery, form, orderId, confirmMutation, reassignMutation, needsCourierSelection])
 
 	const hasNote = form.miscNote.trim().length > 0
 	const isPending = confirmMutation.isPending || reassignMutation.isPending
@@ -179,18 +184,20 @@ export const ConfirmOrderModal = memo(function ConfirmOrderModal({
 				{/* round-26 — سلکت پیک فقط برای ارسال پیک؛ حضوری‌ها فقط چاپ */}
 				{isDelivery && (
 					<div className="mb-4">
-						<label className="block text-xs font-DanaMedium text-gray-700 dark:text-gray-300 mb-2">
+						<label htmlFor="confirm-order-courier" className="block text-xs font-DanaMedium text-gray-700 dark:text-gray-300 mb-2">
 							انتخاب پیک
 						</label>
 						<div className="relative">
 							<select
-								value={form.selected}
-								disabled={isPending}
+								id="confirm-order-courier"
+								value={needsCourierSelection ? '' : form.selected}
+								disabled={isPending || courierQuery.fetchStatus === 'fetching'}
 								onChange={(e) => set({ selected: e.target.value })}
 								className="w-full appearance-none px-4 py-3 pl-10 rounded-xl bg-gray-50 dark:bg-[#1a0a0e] border border-gray-200 dark:border-[#3a151c] focus:border-primary outline-none text-gray-800 dark:text-white text-sm cursor-pointer"
 							>
+								{needsCourierSelection && <option disabled value="">پیک را انتخاب کنید</option>}
 								<option value={MISC_OPTION}>متفرقه (تخصیص در محل)</option>
-								{(couriers ?? []).map((c) => (
+								{couriers.map((c) => (
 									<option key={c.id} value={c.id}>
 										{c.name} — {c.phone}
 									</option>
@@ -201,6 +208,12 @@ export const ConfirmOrderModal = memo(function ConfirmOrderModal({
 								className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none"
 							/>
 						</div>
+						{courierQuery.isError && (
+							<p role="alert" className="mt-2 text-xs text-red-600">
+								دریافت فهرست پیک‌ها ناموفق بود.{' '}
+								<button type="button" className="underline" onClick={() => void courierQuery.refetch()}>تلاش دوباره</button>
+							</p>
+						)}
 					</div>
 				)}
 				{!isDelivery && (
@@ -300,7 +313,7 @@ export const ConfirmOrderModal = memo(function ConfirmOrderModal({
 					<button
 						type="button"
 						onClick={handleConfirm}
-						disabled={confirmMutation.isPending || reassignMutation.isPending}
+						disabled={isPending || needsCourierSelection}
 						className="flex-1 py-2.5 rounded-xl bg-primary dark:bg-dark-primary text-white font-DanaDemiBold cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
 					>
 						{isReassign ? <Check size={16} /> : <Printer size={16} />}

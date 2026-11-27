@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { mock } from 'bun:test'
+import type { FetchSseOptions } from '../src/lib/sse-client'
+import { qk } from '../src/utils/queryKeys'
 
 // Render the real hooks and route components with deterministic query responses.
 // Hook cells survive rerenders, including effects, so arrivals and queue changes
@@ -45,6 +47,12 @@ let role: string | null = 'admin2'
 const navigations: unknown[] = []
 const queryEnabled = new Map<string, unknown>()
 const retries: string[] = []
+const invalidatedQueries: unknown[] = []
+let stream: FetchSseOptions | undefined
+mock.module('#/lib/sse-client', () => ({ createFetchSse: (options: FetchSseOptions) => {
+  stream = options
+  return { stop: noop }
+} }))
 let sessionQuery: any
 let liveQuery: any
 let statsQuery: any
@@ -55,7 +63,11 @@ mock.module('@tanstack/react-query', () => ({
     return { isLoading: false, isError: false, refetch: () => retries.push(kind),
       ...(kind === 'session' ? sessionQuery : kind === 'live' ? liveQuery : statsQuery) }
   },
-  useQueryClient: () => ({ clear: () => { cleared++ }, invalidateQueries: noop }),
+  useQueryClient: () => ({
+    clear: () => { cleared++ },
+    cancelQueries: async () => {},
+    invalidateQueries: async ({ queryKey }: { queryKey: unknown }) => { invalidatedQueries.push(queryKey) },
+  }),
   useMutation: () => ({ mutate: noop, isPending: false }),
 }))
 mock.module('@tanstack/react-router', () => ({ createFileRoute: () => (options: unknown) => options, useNavigate: () => (input: unknown) => navigations.push(input), Link: () => null, Outlet: () => null }))
@@ -210,5 +222,21 @@ role = 'user'
 render(newHost(), () => AdminLayout({}))
 assert.equal(cleared, 2, 'a role change while mounted removes protected cached data')
 assert.deepEqual(navigations.at(-1), { to: '/login', replace: true })
+
+Object.defineProperty(globalThis, 'window', { configurable: true, value: {} })
+Object.defineProperty(globalThis, 'document', { configurable: true, value: new EventTarget() })
+login()
+const connectedPanel = newHost()
+render(connectedPanel, realPanel)
+assert(stream?.onFrame, 'authorized panel listens to the live stream')
+stream.onFrame('event: courier-availability-changed\ndata: {}')
+await Promise.resolve()
+assert.deepEqual(invalidatedQueries.slice(-3), [qk.adminCouriersAll, qk.couriersAssignment, qk.courierOptions],
+  'another administrator changing courier availability refreshes the mounted selector and related caches')
+stream.onFrame('event: connected\ndata: {}')
+await Promise.resolve()
+assert.deepEqual(invalidatedQueries.slice(-3), [qk.adminCouriersAll, qk.couriersAssignment, qk.courierOptions],
+  'reconnecting picks up missed availability changes')
+for (const cell of connectedPanel.cells) cell?.cleanup?.()
 
 console.log('Admin Level 2 live panel passed: loading/errors/retry, denied data access, first/replacement arrival alerts, account boundaries, persistent page clamping, dashboard recovery and layout permission/session revocation.')

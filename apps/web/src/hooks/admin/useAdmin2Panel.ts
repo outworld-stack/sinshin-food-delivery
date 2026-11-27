@@ -28,6 +28,7 @@ import { disablePush, resumePushSynchronization } from '#/lib/push-subscription'
 import { subAdminLogout, viewOrderNote } from '#/server/admin'
 import { useToastStore } from '#/stores/toastStore'
 import { qk } from '#/utils/queryKeys'
+import { invalidateCourierQueries } from '#/utils/courierCache'
 import {
 	admin2LiveOrdersOptions,
 	admin2SessionOptions,
@@ -191,6 +192,8 @@ export function useAdmin2Panel() {
 				// شکاف قطعی را می‌بندد — پولِ تطبیقی فقط تور ایمنی است
 				requestRefetch()
 			}
+			if (eventName === 'courier-availability-changed' || eventName === 'connected')
+				void invalidateCourierQueries(queryClient)
 			if ((SSE_EVENTS as readonly string[]).includes(eventName))
 				requestRefetch()
 		}
@@ -231,7 +234,7 @@ export function useAdmin2Panel() {
 			sse.stop()
 			setSseConnected(false)
 		}
-	}, [canReadOrders, adminId, refetchLive])
+	}, [canReadOrders, adminId, refetchLive, queryClient])
 
 	// دینگ سفارش جدید
 	// round-29 — قبلاً شرط prevCountRef.current > 0 یعنی پنلِ خالی هرگز برای

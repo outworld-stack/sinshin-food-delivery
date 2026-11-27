@@ -3,6 +3,7 @@ const TTL_MS = 3 * 60 * 60 * 1000
 type Session = { token: string; expiresAt: number }
 let memorySession: Session | null = null
 let initialized = false
+let pendingScanOrderId: string | undefined
 
 export function getCourierToken(): string | null {
 	if (typeof window === 'undefined') return null
@@ -32,8 +33,9 @@ export function getCourierToken(): string | null {
 	return memorySession.token
 }
 
-export function setCourierToken(token: string): void {
+export function setCourierToken(token: string, orderId?: string): void {
 	initialized = true
+	pendingScanOrderId = orderId
 	memorySession = { token, expiresAt: Date.now() + TTL_MS }
 	try { sessionStorage.setItem(KEY, JSON.stringify(memorySession)) } catch { /* memory fallback */ }
 }
@@ -41,5 +43,13 @@ export function setCourierToken(token: string): void {
 export function clearCourierToken(): void {
 	initialized = true
 	memorySession = null
+	pendingScanOrderId = undefined
 	try { sessionStorage.removeItem(KEY) } catch { /* storage may be unavailable */ }
+}
+
+/** Only a completed courier login can resume a scan, once, in this tab. */
+export function consumePendingCourierScan(orderId: string): boolean {
+	const matches = pendingScanOrderId === orderId
+	pendingScanOrderId = undefined
+	return matches
 }
