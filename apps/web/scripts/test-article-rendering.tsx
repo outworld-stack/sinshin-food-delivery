@@ -13,7 +13,8 @@ mock.module('@tanstack/react-router', () => ({
                 return createElement('a', { ...props, href: to + (query ? `?${query}` : '') + (hash ? `#${hash}` : '') }, children)
         },
 }))
-mock.module('#/i18n', () => ({ useI18n: () => ({ t: { 'article.routeMap': 'Route from me', 'article.routeLocating': 'Locating…', 'article.routeGpsDenied': 'Pick the origin on the map yourself' } }) }))
+const articleI18n = () => ({ t: { 'article.routeMap': 'Route from me', 'article.routeLocating': 'Locating…', 'article.routeGpsDenied': 'Pick the origin on the map yourself' } })
+mock.module('#/i18n', () => ({ useI18n: articleI18n, useI18nSafe: articleI18n }))
 // Public locations must render an actual map even without a configured SDK key.
 mock.module('#/lib/neshan-sdk', () => ({ NESHAN_KEY: undefined, NESHAN_STYLE: '', loadNeshanSdk: () => { throw new Error('SSR must not load the SDK') } }))
 const { ArticleBlocksRenderer } = await import('../src/components/site/articles/ArticleBlocksRenderer')

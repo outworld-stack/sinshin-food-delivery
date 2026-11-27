@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react'
-import { useI18n } from '#/i18n'
+import { useI18nSafe } from '#/i18n'
 import {
 	loadNeshanSdk,
 	NESHAN_KEY,
@@ -37,7 +37,7 @@ export const ArticleLocationMap = memo(function ArticleLocationMap({
 	zoom = 15,
 	label,
 }: ArticleLocationMapProps) {
-	const { t } = useI18n()
+	const { t } = useI18nSafe()
 	const containerRef = useRef<HTMLDivElement>(null)
 	const [visible, setVisible] = useState(false)
 	const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading')

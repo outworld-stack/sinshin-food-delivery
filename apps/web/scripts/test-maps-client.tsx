@@ -387,6 +387,7 @@ let scanTracking: { onPosition(point: { lat: number; lng: number }): void; onSto
 let scanWatchStops = 0
 mock.module('@tanstack/react-router', () => ({
         createFileRoute: () => (options: any) => ({ ...options, useParams: () => ({ orderId: 'order-scan' }), useSearch: () => ({}) }),
+        useNavigate: () => () => {},
         Link: () => null,
         redirect: (options: unknown) => options,
 }))

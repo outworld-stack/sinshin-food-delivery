@@ -8,7 +8,8 @@ import { ar } from '../src/i18n/ar'
 import { type Dict, fa } from '../src/i18n/fa'
 
 let dictionary: Dict = fa
-mock.module('#/i18n', () => ({ useI18n: () => ({ t: dictionary }) }))
+const aboutI18n = () => ({ t: dictionary })
+mock.module('#/i18n', () => ({ useI18n: aboutI18n, useI18nSafe: aboutI18n }))
 mock.module('@tanstack/react-router', () => ({
 	defaultParseSearch,
 	Link: ({ to, children, ...props }: { to: string; children: ReactNode }) =>

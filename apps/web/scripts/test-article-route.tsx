@@ -25,7 +25,7 @@ mock.module('react', () => ({
 		}
 	},
 }))
-mock.module('#/i18n', () => ({ useI18n: () => ({ t: new Proxy({}, { get: (_, key) => key }) }) }))
+mock.module('#/i18n', () => ({ useI18nSafe: () => ({ t: new Proxy({}, { get: (_, key) => key }) }) }))
 
 const realSetTimeout = globalThis.setTimeout
 const realClearTimeout = globalThis.clearTimeout
@@ -169,9 +169,12 @@ try {
 	assert.equal(opened.pop(), webRoute, 'restricted storage cannot prevent a one-time handoff')
 	unmount(blocked); blockStorage = false
 
-	for (const problem of ['denied', 'unavailable', 'timeout', 'invalid', 'missing', 'throwing'] as const) {
+	for (const problem of ['denied', 'unavailable', 'timeout', 'invalid', 'missing', 'throwing', 'blocked-property'] as const) {
 		device.geolocation = problem === 'missing' ? undefined : problem === 'throwing'
 			? { getCurrentPosition() { throw new DOMException('Denied', 'SecurityError') } } : geolocation
+		if (problem === 'blocked-property') Object.defineProperty(device, 'geolocation', {
+			configurable: true, get() { throw new DOMException('Denied', 'SecurityError') },
+		})
 		const fallback = createHost(); click(fallback); await flush(fallback)
 		if (problem === 'invalid') requests.at(-1)!.success({ coords: { latitude: NaN, longitude: 49 } })
 		else if (problem === 'denied' || problem === 'unavailable' || problem === 'timeout') requests.at(-1)!.error({ code: ['denied', 'unavailable', 'timeout'].indexOf(problem) + 1 })
@@ -183,6 +186,7 @@ try {
 		assert(opened[0].startsWith('intent://nshn.ir/?lat=37.000000&lng=49.000000#Intent;'))
 		assert.equal(decodeURIComponent(opened[0].split('S.browser_fallback_url=')[1].split(';end')[0]), webPoint)
 		opened.length = 0; unmount(fallback)
+		if (problem === 'blocked-property') Object.defineProperty(device, 'geolocation', { configurable: true, writable: true, value: geolocation })
 	}
 	device.geolocation = geolocation
 

@@ -1,5 +1,5 @@
 import { memo, useEffect, useId, useRef, useState } from 'react'
-import { useI18n } from '#/i18n'
+import { useI18nSafe } from '#/i18n'
 import {
 	isNeshanCoord,
 	type NeshanOrigin,
@@ -23,7 +23,7 @@ export const NeshanDirectionsButton = memo(function NeshanDirectionsButton({
 	lng,
 	origin: liveOrigin,
 }: NeshanDirectionsButtonProps) {
-	const { t } = useI18n()
+	const { t } = useI18nSafe()
 	const titleId = useId()
 	const hintId = useId()
 	const [open, setOpen] = useState(false)
@@ -91,14 +91,15 @@ export const NeshanDirectionsButton = memo(function NeshanDirectionsButton({
 			setLocating(false)
 		}
 		const fallback = () => finish(null)
-		if (typeof navigator === 'undefined' || !navigator.geolocation) {
-			fallback()
-			return
-		}
-		// Browser GPS timeout may exclude time spent in a permission prompt.
-		timerRef.current = setTimeout(fallback, 12_000)
 		try {
-			navigator.geolocation.getCurrentPosition(
+			const geolocation = globalThis.navigator?.geolocation
+			if (!geolocation) {
+				fallback()
+				return
+			}
+			// Browser GPS timeout may exclude time spent in a permission prompt.
+			timerRef.current = setTimeout(fallback, 12_000)
+			geolocation.getCurrentPosition(
 				({ coords }) =>
 					finish(
 						isNeshanCoord(coords.latitude, coords.longitude)

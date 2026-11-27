@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { mock } from 'bun:test'
-import type { FetchSseOptions } from '../src/lib/sse-client'
+import { courierRoutes } from '../../api/src/http/routes/courier.routes'
+import { realtimeRoutes } from '../../api/src/http/routes/realtime.routes'
+import { SseHub } from '../../api/src/infra/realtime/sse-hub'
 import { qk } from '../src/utils/queryKeys'
 
 // Render the real hooks and route components with deterministic query responses.
@@ -48,11 +50,8 @@ const navigations: unknown[] = []
 const queryEnabled = new Map<string, unknown>()
 const retries: string[] = []
 const invalidatedQueries: unknown[] = []
-let stream: FetchSseOptions | undefined
-mock.module('#/lib/sse-client', () => ({ createFetchSse: (options: FetchSseOptions) => {
-  stream = options
-  return { stop: noop }
-} }))
+let streamOrigin = ''
+mock.module('#/lib/api', () => ({ apiBase: () => streamOrigin }))
 let sessionQuery: any
 let liveQuery: any
 let statsQuery: any
@@ -76,7 +75,8 @@ mock.module('#/utils/queryOptions', () => ({
   admin2LiveOrdersOptions: (id: string) => ({ queryKey: ['live', id] }),
   admin2StatsOptions: (id: string) => ({ queryKey: ['stats', id] }),
 }))
-mock.module('#/lib/auth-session', () => ({ getAccessToken: () => null, onUnauthorized: () => { invalidatedSessions++ }, tryRefresh: async () => false }))
+let accessToken: string | null = null
+mock.module('#/lib/auth-session', () => ({ getAccessToken: () => accessToken, onUnauthorized: () => { invalidatedSessions++ }, tryRefresh: async () => false }))
 mock.module('#/lib/push-subscription', () => ({ disablePush: async () => {}, resumePushSynchronization: noop }))
 mock.module('#/server/admin', () => ({ subAdminLogout: async () => {}, viewOrderNote: async () => ({ note: '' }) }))
 const toasts: string[] = []
@@ -223,20 +223,45 @@ render(newHost(), () => AdminLayout({}))
 assert.equal(cleared, 2, 'a role change while mounted removes protected cached data')
 assert.deepEqual(navigations.at(-1), { to: '/login', replace: true })
 
-Object.defineProperty(globalThis, 'window', { configurable: true, value: {} })
+Object.defineProperty(globalThis, 'window', { configurable: true, value: new EventTarget() })
 Object.defineProperty(globalThis, 'document', { configurable: true, value: new EventTarget() })
-login()
+// The activation route publishes to the orders:new channel. The realtime route
+// writes payload.event and payload.data as SSE fields consumed by the panel.
+const hub = new SseHub({ subscribe: async () => true, unsubscribe: noop, publish: async () => 0 } as never)
+const sessions = { authenticate: async (token: string) => {
+  assert(['main-admin', 'staff-a'].includes(token))
+  return { user: { id: token, role: token === 'main-admin' ? 'admin' : 'admin2' }, ctx: {} }
+} } as never
+const admin2 = { permissionsOf: async () => ({ orderDetailsRead: true }) } as never
+const app = courierRoutes({ hub, sessions, admin2, redis: {} as never,
+  couriers: { setActive: async (_id: string, isActive: boolean) => ({ success: true, isActive }) } as never,
+}).use(realtimeRoutes({ hub, sessions, admin2, db: {} as never }))
+const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: app.handle })
+streamOrigin = server.url.origin
 const connectedPanel = newHost()
-render(connectedPanel, realPanel)
-assert(stream?.onFrame, 'authorized panel listens to the live stream')
-stream.onFrame('event: courier-availability-changed\ndata: {}')
-await Promise.resolve()
-assert.deepEqual(invalidatedQueries.slice(-3), [qk.adminCouriersAll, qk.couriersAssignment, qk.courierOptions],
-  'another administrator changing courier availability refreshes the mounted selector and related caches')
-stream.onFrame('event: connected\ndata: {}')
-await Promise.resolve()
-assert.deepEqual(invalidatedQueries.slice(-3), [qk.adminCouriersAll, qk.couriersAssignment, qk.courierOptions],
-  'reconnecting picks up missed availability changes')
-for (const cell of connectedPanel.cells) cell?.cleanup?.()
+const expectCourierRefresh = async (message: string) => {
+  const deadline = Date.now() + 3000
+  while (invalidatedQueries.length < 3 && Date.now() < deadline) await Bun.sleep(5)
+  assert.deepEqual(invalidatedQueries.splice(0), [qk.adminCouriersAll, qk.couriersAssignment, qk.courierOptions], message)
+}
+try {
+  accessToken = 'staff-a'
+  login(accessToken)
+  render(connectedPanel, realPanel)
+  await expectCourierRefresh('the connected frame refreshes the mounted panel')
+  assert.equal(hub.subscriberCount('orders:new'), 1)
+  for (const isActive of [false, true]) {
+    const response = await fetch(new URL('/admin/couriers/11111111-1111-4111-8111-111111111111/activation', server.url), {
+      method: 'PATCH', headers: { authorization: 'Bearer main-admin', 'content-type': 'application/json' },
+      body: JSON.stringify({ isActive }),
+    })
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { success: true, isActive })
+    await expectCourierRefresh('the activation event refreshes all three caches again in the mounted level-2 panel')
+  }
+} finally {
+  for (const cell of connectedPanel.cells) cell?.cleanup?.()
+  await server.stop(true)
+}
 
-console.log('Admin Level 2 live panel passed: loading/errors/retry, denied data access, first/replacement arrival alerts, account boundaries, persistent page clamping, dashboard recovery and layout permission/session revocation.')
+console.log('Admin Level 2 live panel passed: loading/errors/retry, denied data access, first/replacement arrival alerts, account boundaries, persistent page clamping, dashboard recovery, session revocation and courier activation over HTTP SSE.')

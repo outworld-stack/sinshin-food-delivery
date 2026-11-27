@@ -1,7 +1,7 @@
 // src/routes/courier/scan/$orderId.tsx
 // صفحه‌ی اسکن پیک — QR را باز می‌کند، شروع تحویل می‌زند، صفحه باز می‌ماند
 // و موقعیت گوشی را پیوسته برای مشتری می‌فرستد (طرح پرسش ۵)
-import { createFileRoute, Link, redirect } from '@tanstack/react-router'
+import { createFileRoute, Link, redirect, useNavigate } from '@tanstack/react-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Bicycle, Check, Pin, Play, X } from 'reicon-react'
 import { z } from 'zod'
@@ -18,6 +18,17 @@ import { clearCourierToken, consumePendingCourierScan, getCourierToken } from '#
 import { startCourierTracking } from '#/utils/courierTracking'
 import { faNum } from '#/utils/format'
 
+async function hasActiveCourierSession(token: string | null) {
+        return !!token && token.length <= 64 && (await checkCourierSession(token)).active
+}
+
+function clearRejectedSession(token: string | null) {
+        const current = getCourierToken()
+        if (current && current !== token) return false
+        if (current) clearCourierToken()
+        return true
+}
+
 export const Route = createFileRoute('/courier/scan/$orderId')({
         ssr: ({ search }) => search.status === 'success' && search.value.courier === undefined,
         validateSearch: z.object({ courier: z.string().optional() }),
@@ -25,8 +36,7 @@ export const Route = createFileRoute('/courier/scan/$orderId')({
                 // Printed secure QRs carry a login hint. Only the scan API checks assignment.
                 if (search.courier === undefined) return
                 const token = getCourierToken()
-                if (token && token.length <= 64 && (await checkCourierSession(token)).active) return
-                if (token && getCourierToken() === token) clearCourierToken()
+                if (await hasActiveCourierSession(token) || !clearRejectedSession(token)) return
                 throw redirect({ to: '/courier/login', search: { orderId: params.orderId, courier: search.courier }, replace: true })
         },
         component: CourierScanPage,
@@ -37,6 +47,7 @@ type Phase = 'idle' | 'scanning' | 'tracking' | 'ready' | 'error'
 function CourierScanPage() {
         const { orderId } = Route.useParams()
         const { courier } = Route.useSearch()
+        const navigate = useNavigate()
 
         const showToast = useToastStore((s) => s.showToast)
         const [phase, setPhase] = useState<Phase>('idle')
@@ -79,12 +90,19 @@ function CourierScanPage() {
                 try {
                         // phase-5: منبع واحد توکن پیک — نشست خودِ پیک (OTP).
                         // قبلاً اسکن از ?courier= می‌خواند و موقعیت از sessionStorage — دو منبع متفاوت!
-                        const res = await courierScan({
-                                orderId,
-                                courierToken: getCourierToken(),
-                        })
+                        const courierToken = getCourierToken()
+                        const res = await courierScan({ orderId, courierToken })
                         if (runId !== runIdRef.current) return
                         if (!res.success) {
+                                if (courier !== undefined) {
+                                        // The session may have expired since this QR was opened.
+                                        const active = await hasActiveCourierSession(courierToken)
+                                        if (runId !== runIdRef.current) return
+                                        if (!active && clearRejectedSession(courierToken)) {
+                                                await navigate({ to: '/courier/login', search: { orderId, courier }, replace: true })
+                                                return
+                                        }
+                                }
                                 setPhase('error')
                                 setMessage(res.message ?? 'اسکن ناموفق بود')
                                 return
@@ -103,8 +121,7 @@ function CourierScanPage() {
                                 setMessage('ردیابی موقعیت برای این سفارش فعال نیست')
                                 return
                         }
-                        const courierToken = getCourierToken()
-                        if (!courierToken) {
+                        if (!courierToken || getCourierToken() !== courierToken) {
                                 setMessage('برای ارسال موقعیت، وارد حساب پیک تخصیص‌یافته شوید')
                                 return
                         }
@@ -124,7 +141,7 @@ function CourierScanPage() {
                         setPhase('error')
                         setMessage(err instanceof Error ? err.message : 'خطا')
                 }
-        }, [orderId, showToast])
+        }, [orderId, courier, navigate, showToast])
 
         useEffect(() => {
                 const runId = runIdRef.current

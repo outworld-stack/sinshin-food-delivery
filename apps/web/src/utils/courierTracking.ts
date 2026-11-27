@@ -14,9 +14,10 @@ export function startCourierTracking(input: {
 	let inFlight = false
 	let lastSent = -Infinity
 	let watchId: number | undefined
+	let geolocation: Geolocation | undefined
 	const stop = () => {
 		active = false
-		if (watchId !== undefined) navigator.geolocation.clearWatch(watchId)
+		if (watchId !== undefined) geolocation?.clearWatch(watchId)
 		watchId = undefined
 	}
 	const halt = (message: string) => {
@@ -24,12 +25,13 @@ export function startCourierTracking(input: {
 		input.onMessage(message)
 		input.onStopped()
 	}
-	if (!navigator.geolocation) {
-		halt('مرورگر شما موقعیت را پشتیبانی نمی‌کند')
-		return stop
-	}
 	try {
-		watchId = navigator.geolocation.watchPosition(async ({ coords }) => {
+		geolocation = globalThis.navigator?.geolocation
+		if (!geolocation) {
+			halt('مرورگر شما موقعیت را پشتیبانی نمی‌کند')
+			return stop
+		}
+		watchId = geolocation.watchPosition(async ({ coords }) => {
 			if (!active) return
 			const { latitude: lat, longitude: lng } = coords
 			if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return

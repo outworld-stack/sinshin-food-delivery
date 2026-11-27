@@ -84,7 +84,7 @@ export const courierRoutes = (deps: CourierRoutesDeps) => {
       {
         params: t.Object({ displayId: t.String({ pattern: DISPLAY_PATTERN }) }),
         body: t.Optional(
-          t.Object({ courierToken: t.Optional(t.String({ maxLength: 64 })) }),
+          t.Object({ courierToken: t.Optional(t.Nullable(t.String({ maxLength: 64 }))) }),
         ),
         beforeHandle: ipRateLimit({
           redis: deps.redis,
