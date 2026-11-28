@@ -94,7 +94,7 @@ export const Header = memo(function Header() {
                                             شکستن خط)؛ محدودیت فضا به ناوبری و گپ‌ها منتقل شد */}
                                         <div className="flex items-center shrink-0 whitespace-nowrap">
                                                 <Brand
-                                                        to={isAuthenticated ? '/products' : '/'}
+                                                        to="/"
                                                         textSize="text-base sm:text-lg md:text-2xl"
                                                 />
                                         </div>
