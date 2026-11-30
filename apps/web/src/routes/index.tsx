@@ -17,6 +17,7 @@ import { useEffect, useState } from 'react'
 import { Bell } from 'reicon-react'
 import { Brand } from '#/components/Brand'
 import { LangSwitcher } from '#/components/LangSwitcher'
+import { MysticArticlePortal } from '#/components/MysticArticlePortal'
 import { ThemeToggle } from '#/components/ThemeToggle'
 import { WordSlider } from '#/components/WordSlider'
 import { useHydrated } from '#/hooks/useHydrated'
@@ -215,7 +216,10 @@ function LandingPage({ showBanner }: { showBanner: boolean }) {
 
 				{/* نوار بالای صفحه — جای توگل‌ها (جریان، نه fixed) */}
 				<div className="relative z-20 w-full max-w-6xl mx-auto flex items-center justify-between">
-					<ThemeToggle className="" />
+					<div className="grid grid-cols-2 gap-2">
+						<ThemeToggle className="" />
+						<MysticArticlePortal />
+					</div>
 					<LangSwitcher className="" />
 				</div>
 
